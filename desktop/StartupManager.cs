@@ -129,30 +129,9 @@ namespace HubParatechDesktop
             string command = stealth ? $"\"{exePath}\" --stealth" : $"\"{exePath}\"";
             bool success = false;
 
-            // 1. Registro do Windows: CurrentUser (Inicialização no Logon do Usuário Atual)
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true);
-                if (key != null)
-                {
-                    key.SetValue(AppName, command);
-                    success = true;
-                }
-            }
-            catch { }
-
-            // 2. Registro do Windows: LocalMachine (Para todos os usuários se tiver permissão de Admin)
+            // Se for Administrador, prioriza o Agendador de Tarefas (Mais seguro e protegido contra encerramentos)
             if (IsAdmin())
             {
-                try
-                {
-                    using var hklmKey = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true);
-                    hklmKey?.SetValue(AppName, command);
-                }
-                catch { }
-
-                // 3. Agendador de Tarefas do Windows (Task Scheduler) com Privilégios Máximos (RL HIGHEST)
-                // Isto impede que usuários comuns finalizem ou desativem no Gerenciador de Tarefas
                 try
                 {
                     var psi = new ProcessStartInfo
@@ -165,9 +144,39 @@ namespace HubParatechDesktop
                     };
                     using var proc = Process.Start(psi);
                     proc?.WaitForExit(3000);
+                    success = (proc?.ExitCode == 0);
                 }
                 catch { }
+
+                // LIMPEZA CRÍTICA: Remove chaves duplicadas no Registro para o Windows NUNCA disparar 2x
+                try
+                {
+                    using var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true);
+                    key?.DeleteValue(AppName, false);
+                }
+                catch { }
+
+                try
+                {
+                    using var hklmKey = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true);
+                    hklmKey?.DeleteValue(AppName, false);
+                }
+                catch { }
+
+                return success;
             }
+
+            // Se não for Administrador, usa o Registro do Usuário Atual (CurrentUser\Run)
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true);
+                if (key != null)
+                {
+                    key.SetValue(AppName, command);
+                    success = true;
+                }
+            }
+            catch { }
 
             return success;
         }

@@ -1,33 +1,36 @@
 using System;
+using System.Diagnostics;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace HubParatechDesktop;
 
 static class Program
 {
+    private const string MutexNameGlobal = @"Global\HubParatechDesktop_SingleInstance_v2";
+    private const string MutexNameLocal = @"HubParatechDesktop_SingleInstance_Local";
+    private static Mutex? _instanceMutex = null;
+
     [STAThread]
     static void Main(string[] args)
     {
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (s, e) =>
         {
-            System.Diagnostics.Debug.WriteLine($"[Hub Paratech Error] ThreadException: {e.Exception.Message}");
+            Debug.WriteLine($"[Hub Paratech Error] ThreadException: {e.Exception.Message}");
         };
         AppDomain.CurrentDomain.UnhandledException += (s, e) =>
         {
-            System.Diagnostics.Debug.WriteLine($"[Hub Paratech Error] UnhandledException: {e.ExceptionObject}");
+            Debug.WriteLine($"[Hub Paratech Error] UnhandledException: {e.ExceptionObject}");
         };
 
         ApplicationConfiguration.Initialize();
-
-        // Blindagem contra instâncias duplicadas (Garante apenas 1 ícone no Tray e 1 processo ativo)
-        const string mutexName = @"Global\HubParatechDesktop_SingleInstance";
-        using var mutex = new System.Threading.Mutex(true, mutexName, out bool isNewInstance);
 
         bool forceStealth = false;
         bool isSetup = false;
         bool isInstall = false;
         bool isUninstall = false;
+        bool isRestart = false;
 
         foreach (var arg in args)
         {
@@ -36,11 +39,71 @@ static class Program
             if (lower == "--setup" || lower == "--config") isSetup = true;
             if (lower == "--install") isInstall = true;
             if (lower == "--uninstall") isUninstall = true;
+            if (lower == "--restart" || lower == "--relaunch" || lower == "--kill-others") isRestart = true;
         }
 
-        if (!isNewInstance && !isUninstall && !isSetup)
+        // =========================================================================
+        // BLINDAGEM CAMADA 1: Verificação Ativa de Processos do Sistema Operacional
+        // =========================================================================
+        int currentPid = Environment.ProcessId;
+        string currentProcessName = Process.GetCurrentProcess().ProcessName;
+        var existingProcesses = Process.GetProcessesByName(currentProcessName);
+
+        if (existingProcesses.Length > 1)
         {
-            // Já existe uma instância do Hub Paratech rodando! Encerra silenciosamente para evitar múltiplos ícones.
+            if (isRestart)
+            {
+                // Se foi solicitado reinício explícito (ex: após auto-update), encerra as instâncias antigas
+                foreach (var p in existingProcesses)
+                {
+                    if (p.Id != currentPid)
+                    {
+                        try
+                        {
+                            p.Kill();
+                            p.WaitForExit(2000);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            else if (!isUninstall && !isSetup)
+            {
+                // Já existe outra instância ativa do Hub Paratech rodando!
+                // Encerra IMEDIATAMENTE para garantir que NUNCA existam dois processos ou dois ícones no Tray.
+                Debug.WriteLine($"[Hub Paratech] Processo duplicado detectado ({existingProcesses.Length} instâncias). Encerrando PID {currentPid}.");
+                return;
+            }
+        }
+
+        // =========================================================================
+        // BLINDAGEM CAMADA 2: Mutex de Sincronização (Global + Local com try-catch)
+        // =========================================================================
+        bool isNewInstance = false;
+        try
+        {
+            _instanceMutex = new Mutex(true, MutexNameGlobal, out isNewInstance);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Se o mutex global foi criado com privilégios diferentes (ex: SYSTEM ou Admin), tenta o local
+            try
+            {
+                _instanceMutex = new Mutex(true, MutexNameLocal, out isNewInstance);
+            }
+            catch
+            {
+                isNewInstance = (existingProcesses.Length <= 1);
+            }
+        }
+        catch
+        {
+            isNewInstance = (existingProcesses.Length <= 1);
+        }
+
+        if (!isNewInstance && !isUninstall && !isSetup && !isRestart)
+        {
+            Debug.WriteLine($"[Hub Paratech] Mutex ocupado. Encerramento da instância duplicada PID {currentPid}.");
             return;
         }
 
@@ -55,7 +118,7 @@ static class Program
         {
             if (StartupManager.InstallToSystem(out string targetExe, out string err))
             {
-                ParatechDialog.ShowSuccess($"Hub Paratech instalado com sucesso em:\n{targetExe}\n\nO monitoramento foi registrado para iniciar com o Windows em modo protegido.", "Instalação Concluída");
+                ParatechDialog.ShowSuccess($"Hub Paratech instalado com sucesso em:\n{targetExe}\n\nO monitoramento foi registrado para iniciar com o Windows em modo protegido e sem duplicidade.", "Instalação Concluída");
             }
             else
             {
@@ -82,13 +145,25 @@ static class Program
             }
         }
 
-        // Se o token estiver configurado, garante a instalação persistente no sistema
+        // Se o token estiver configurado, garante a instalação persistente limpa no sistema
         if (!string.IsNullOrWhiteSpace(config.HubToken) && config.IniciarComWindows)
         {
             StartupManager.EnsurePersistentInstallation(forceStealth || config.ModoOculto);
         }
 
-        // Executa o contexto da bandeja ou modo oculto
-        Application.Run(new TrayContext(forceStealth));
+        // Executa o contexto da bandeja garantindo apenas 1 ícone
+        try
+        {
+            Application.Run(new TrayContext(forceStealth));
+        }
+        finally
+        {
+            if (_instanceMutex != null)
+            {
+                try { _instanceMutex.ReleaseMutex(); } catch { }
+                _instanceMutex.Dispose();
+                _instanceMutex = null;
+            }
+        }
     }
 }
