@@ -26,6 +26,101 @@ export function extrairTelefonesWhatsapp(campo?: string | null): string[] {
   return Array.from(numerosUnicos)
 }
 
+export interface ContatoDestinatarioWhatsapp {
+  nome?: string | null
+  telefone: string
+}
+
+/**
+ * Extrai contatos completos (Nome e Telefone normalizado com DDI 55) a partir
+ * de strings nos formatos:
+ * - "João: 553798419579, Financeiro: (37) 99999-8888"
+ * - "553798419579 (João), 553799998888"
+ * - "João - 553798419579"
+ * 
+ * Se informado nomeFallback ou telefonePrincipal, unifica com prioridade e
+ * DEDUPLICA ABSOLUTAMENTE por número de telefone para que nenhum contato receba
+ * a mesma mensagem duas vezes.
+ */
+export function extrairContatosWhatsapp(
+  campoCobranca?: string | null,
+  telefonePrincipal?: string | null,
+  nomeFallback?: string | null
+): ContatoDestinatarioWhatsapp[] {
+  const mapaPorTelefone = new Map<string, ContatoDestinatarioWhatsapp>()
+
+  // 1. Processa campoCobranca (múltiplos destinatários com nome opcional)
+  if (campoCobranca) {
+    const partes = campoCobranca.split(/[,;\n]+/).map(p => p.trim()).filter(Boolean)
+    for (const parte of partes) {
+      let nome: string | null = null
+      let rawNumero = parte
+
+      if (parte.includes(':')) {
+        const idx = parte.indexOf(':')
+        const possivelNome = parte.substring(0, idx).trim()
+        const possivelNum = parte.substring(idx + 1).trim()
+        if (possivelNome && possivelNum) {
+          nome = possivelNome
+          rawNumero = possivelNum
+        }
+      } else if (parte.includes('(') && parte.includes(')')) {
+        const matchParen = parte.match(/\((.*?)\)/)
+        if (matchParen) {
+          const conteudoParen = matchParen[1].trim()
+          const resto = parte.replace(/\(.*?\)/, '').trim()
+          if (conteudoParen.replace(/\D/g, '').length >= 10) {
+            rawNumero = conteudoParen
+            nome = resto || null
+          } else {
+            rawNumero = resto
+            nome = conteudoParen || null
+          }
+        }
+      } else if (parte.includes(' - ')) {
+        const pedacos = parte.split(' - ')
+        if (pedacos.length === 2) {
+          if (pedacos[0].replace(/\D/g, '').length >= 10) {
+            rawNumero = pedacos[0]
+            nome = pedacos[1].trim() || null
+          } else {
+            nome = pedacos[0].trim() || null
+            rawNumero = pedacos[1]
+          }
+        }
+      }
+
+      let limpo = rawNumero.replace(/\D/g, '').trim()
+      if (!limpo || limpo.length < 10) continue
+      if ((limpo.length === 10 || limpo.length === 11) && !limpo.startsWith('55')) {
+        limpo = `55${limpo}`
+      }
+
+      if (limpo.length >= 10 && !mapaPorTelefone.has(limpo)) {
+        mapaPorTelefone.set(limpo, {
+          nome: nome || nomeFallback || null,
+          telefone: limpo
+        })
+      }
+    }
+  }
+
+  // 2. Se não houver nenhum contato de cobrança, usa o telefone principal com nomeFallback
+  if (mapaPorTelefone.size === 0 && telefonePrincipal) {
+    const telefones = extrairTelefonesWhatsapp(telefonePrincipal)
+    for (const tel of telefones) {
+      if (!mapaPorTelefone.has(tel)) {
+        mapaPorTelefone.set(tel, {
+          nome: nomeFallback || null,
+          telefone: tel
+        })
+      }
+    }
+  }
+
+  return Array.from(mapaPorTelefone.values())
+}
+
 export interface SendWhatsAppMessageOptions {
   to: string; // Número com DDD, ex: 5511999999999
   message: string;

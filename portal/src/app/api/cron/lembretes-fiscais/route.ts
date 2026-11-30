@@ -1,20 +1,32 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/utils/supabase/admin'
-import { sendWhatsAppMessage, extrairTelefonesWhatsapp } from '@/utils/whatsapp'
+import { sendWhatsAppMessage, extrairContatosWhatsapp } from '@/utils/whatsapp'
 
 const NOMES_MESES = [
   'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
   'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
 ]
 
-function formatarMensagemFimDeMes(nomeEmpresa: string, dia: number, mesNome: string): string {
+function formatarMensagemFimDeMes(
+  nomeEmpresa: string,
+  nomeDestinatario: string | null | undefined,
+  dia: number,
+  mesNome: string
+): string {
+  const destinatarioFormatado = (nomeDestinatario && nomeDestinatario.trim() !== nomeEmpresa.trim())
+    ? nomeDestinatario.trim()
+    : null
+
+  const linhaResponsavel = destinatarioFormatado ? `👤 *A/C:* ${destinatarioFormatado}\n` : ''
+  const saudacaoNome = destinatarioFormatado || nomeEmpresa
+
   return `🚨 *LEMBRETE IMPORTANTE DE FECHAMENTO FISCAL*
 ━━━━━━━━━━━━━━━━━━━━━━━━
 🏢 *Empresa:* ${nomeEmpresa}
-📅 *Hoje é o último dia do mês:* ${dia} de ${mesNome}
+${linhaResponsavel}📅 *Hoje é o último dia do mês:* ${dia} de ${mesNome}
 ━━━━━━━━━━━━━━━━━━━━━━━━
 
-Olá, ${nomeEmpresa}! Tudo bem?
+Olá, ${saudacaoNome}! Tudo bem?
 
 Passando para um lembrete amigo e muito importante: hoje é o *último dia do mês* e se encerra o período fiscal de ${mesNome}.
 
@@ -35,19 +47,27 @@ _HubFiscal é um produto Paratech Soluções 🤝 Tecnologia e parceria para man
 
 function formatarMensagemSegundaFeira(
   nomeEmpresa: string,
+  nomeDestinatario: string | null | undefined,
   dia: number,
   mesNome: string,
   diasPassados: number,
   diasRestantes: number
 ): string {
+  const destinatarioFormatado = (nomeDestinatario && nomeDestinatario.trim() !== nomeEmpresa.trim())
+    ? nomeDestinatario.trim()
+    : null
+
+  const linhaResponsavel = destinatarioFormatado ? `👤 *A/C:* ${destinatarioFormatado}\n` : ''
+  const saudacaoNome = destinatarioFormatado || nomeEmpresa
+
   return `☕ *BOA SEMANA & LEMBRETE PARATECH*
 ━━━━━━━━━━━━━━━━━━━━━━━━
 🏢 *Empresa:* ${nomeEmpresa}
-📅 *Hoje é Segunda-Feira, ${dia} de ${mesNome}*
+${linhaResponsavel}📅 *Hoje é Segunda-Feira, ${dia} de ${mesNome}*
 ⏱️ *O tempo voa:* Já se passaram *${diasPassados} dias* deste mês (restam ${diasRestantes} dias)
 ━━━━━━━━━━━━━━━━━━━━━━━━
 
-Olá, ${nomeEmpresa}! Tudo bem com você?
+Olá, ${saudacaoNome}! Tudo bem com você?
 
 Passando para desejar uma semana abençoada, cheia de boas vendas e muito sucesso para a sua equipe! 🚀
 
@@ -97,7 +117,7 @@ async function handleLembretesFiscais(request: Request) {
     } else if (tipoParam === 'segunda') {
       tipoEfetivo = 'segunda'
     } else {
-      // Modo 'auto': se hoje for último dia, o fechamento mensal é prioritário
+      // Modo 'auto': no último dia, o fechamento mensal é prioritário
       if (ehUltimoDia) {
         tipoEfetivo = 'fim_mes'
       } else if (ehSegunda) {
@@ -152,10 +172,10 @@ async function handleLembretesFiscais(request: Request) {
       )
     }
 
-    // 2. Busca os clientes ativos
+    // 2. Busca os clientes ativos com contatos de faturamento e responsáveis
     let query = supabase
       .from('clientes')
-      .select('id, razao_social, nome_fantasia, cnpj, whatsapp, whatsapp_cobranca, is_ativo')
+      .select('id, razao_social, nome_fantasia, nome_contato, cnpj, whatsapp, whatsapp_cobranca, is_ativo')
       .eq('is_ativo', true)
 
     if (clienteIdFiltro) {
@@ -184,98 +204,130 @@ async function handleLembretesFiscais(request: Request) {
       ? 'Fechamento Fiscal Mensal'
       : 'Aviso Preventivo Semanal'
 
-    // 3. Busca logs já enviados hoje para evitar duplicidade
+    // 3. Busca logs já enviados hoje para evitar duplicidade tanto por cliente quanto por número
     const { data: logsHoje } = await supabase
       .from('whatsapp_logs')
-      .select('cliente_id, modelo, created_at, status')
+      .select('cliente_id, destinatario_numero, modelo, created_at, status')
       .eq('modelo', modeloNome)
       .eq('status', 'sucesso')
       .gte('created_at', `${hojeDataIso}T00:00:00.000Z`)
 
-    const clientesJaNotificadosHoje = new Set<string>()
+    const telefonesJaNotificadosHoje = new Set<string>()
     if (logsHoje && !forcar) {
       for (const log of logsHoje) {
-        if (log.cliente_id) {
-          clientesJaNotificadosHoje.add(log.cliente_id)
+        if (log.destinatario_numero) {
+          const numLimpo = log.destinatario_numero.replace(/\D/g, '')
+          telefonesJaNotificadosHoje.add(numLimpo)
+          if (!numLimpo.startsWith('55') && (numLimpo.length === 10 || numLimpo.length === 11)) {
+            telefonesJaNotificadosHoje.add(`55${numLimpo}`)
+          }
         }
       }
     }
 
+    // Conjunto em memória para DEDUPLICAÇÃO ABSOLUTA nesta execução
+    const telefonesEnviadosNestaExecucao = new Set<string>()
     const resultados = []
 
     for (const cliente of clientes) {
-      if (clientesJaNotificadosHoje.has(cliente.id) && !forcar) {
+      const nomeEmpresa = (cliente.nome_fantasia || cliente.razao_social || 'Cliente').trim()
+
+      // Prioriza contatos de faturamento (whatsapp_cobranca); se vazio, usa o principal
+      const contatos = extrairContatosWhatsapp(
+        cliente.whatsapp_cobranca,
+        cliente.whatsapp,
+        cliente.nome_contato
+      )
+
+      if (contatos.length === 0) {
         resultados.push({
           cliente_id: cliente.id,
-          nome: cliente.nome_fantasia || cliente.razao_social,
-          status: 'ja_enviado_hoje',
-          tipo: tipoEfetivo
-        })
-        continue
-      }
-
-      // Extrai números válidos
-      const telefones = Array.from(new Set([
-        ...extrairTelefonesWhatsapp(cliente.whatsapp),
-        ...extrairTelefonesWhatsapp(cliente.whatsapp_cobranca)
-      ]))
-
-      if (telefones.length === 0) {
-        resultados.push({
-          cliente_id: cliente.id,
-          nome: cliente.nome_fantasia || cliente.razao_social,
+          nome: nomeEmpresa,
           status: 'sem_telefone_valido',
           tipo: tipoEfetivo
         })
         continue
       }
 
-      const nomeEmpresa = (cliente.nome_fantasia || cliente.razao_social || 'Cliente').trim()
+      for (const contato of contatos) {
+        const telLimpo = contato.telefone
 
-      const textoMensagem = tipoEfetivo === 'fim_mes'
-        ? formatarMensagemFimDeMes(nomeEmpresa, diaHoje, mesNome)
-        : formatarMensagemSegundaFeira(nomeEmpresa, diaHoje, mesNome, diasPassados, diasRestantes)
+        // Trava 1: Se o número já recebeu hoje em execução anterior
+        if (telefonesJaNotificadosHoje.has(telLimpo) && !forcar) {
+          resultados.push({
+            cliente_id: cliente.id,
+            nome: nomeEmpresa,
+            contato: contato.nome || 'Padrão',
+            telefone: telLimpo,
+            status: 'ja_enviado_hoje',
+            tipo: tipoEfetivo
+          })
+          continue
+        }
 
-      // Envia preferencialmente para o primeiro número válido
-      const telPrincipal = telefones[0]
-      try {
-        const resp = await sendWhatsAppMessage({
-          to: telPrincipal,
-          message: textoMensagem,
-          remetente: 'Robô Automático (Lembrete Fiscal)',
-          destinatarioTipo: 'cliente',
-          destinatarioNome: nomeEmpresa,
-          motivo: motivoNome,
-          modelo: modeloNome,
-          clienteId: cliente.id,
-        })
+        // Trava 2: Se o mesmo número já foi enviado nesta mesma rodada (evita 2x para o mesmo número)
+        if (telefonesEnviadosNestaExecucao.has(telLimpo) && !forcar) {
+          resultados.push({
+            cliente_id: cliente.id,
+            nome: nomeEmpresa,
+            contato: contato.nome || 'Padrão',
+            telefone: telLimpo,
+            status: 'numero_duplicado_na_rodada',
+            tipo: tipoEfetivo
+          })
+          continue
+        }
 
-        resultados.push({
-          cliente_id: cliente.id,
-          nome: nomeEmpresa,
-          telefone: telPrincipal,
-          status: 'sucesso',
-          tipo: tipoEfetivo,
-          response: resp
-        })
-      } catch (err: any) {
-        resultados.push({
-          cliente_id: cliente.id,
-          nome: nomeEmpresa,
-          telefone: telPrincipal,
-          status: 'falha',
-          tipo: tipoEfetivo,
-          erro: err?.message || String(err)
-        })
+        telefonesEnviadosNestaExecucao.add(telLimpo)
+
+        // Monta mensagem personalizada usando o nome do contato se cadastrado
+        const textoMensagem = tipoEfetivo === 'fim_mes'
+          ? formatarMensagemFimDeMes(nomeEmpresa, contato.nome, diaHoje, mesNome)
+          : formatarMensagemSegundaFeira(nomeEmpresa, contato.nome, diaHoje, mesNome, diasPassados, diasRestantes)
+
+        try {
+          const resp = await sendWhatsAppMessage({
+            to: telLimpo,
+            message: textoMensagem,
+            remetente: 'Robô Automático (Lembrete Fiscal)',
+            destinatarioTipo: 'cliente',
+            destinatarioNome: contato.nome || nomeEmpresa,
+            motivo: motivoNome,
+            modelo: modeloNome,
+            clienteId: cliente.id,
+          })
+
+          resultados.push({
+            cliente_id: cliente.id,
+            nome: nomeEmpresa,
+            contato: contato.nome || 'Padrão',
+            telefone: telLimpo,
+            status: 'sucesso',
+            tipo: tipoEfetivo,
+            response: resp
+          })
+        } catch (err: any) {
+          resultados.push({
+            cliente_id: cliente.id,
+            nome: nomeEmpresa,
+            contato: contato.nome || 'Padrão',
+            telefone: telLimpo,
+            status: 'falha',
+            tipo: tipoEfetivo,
+            erro: err?.message || String(err)
+          })
+        }
       }
     }
 
     return NextResponse.json({
       success: true,
       tipo_executado: tipoEfetivo,
-      total_processados: clientes.length,
+      total_clientes: clientes.length,
+      total_destinatarios_processados: resultados.length,
       sucesso_count: resultados.filter(r => r.status === 'sucesso').length,
       ja_enviados_hoje_count: resultados.filter(r => r.status === 'ja_enviado_hoje').length,
+      duplicados_na_rodada_count: resultados.filter(r => r.status === 'numero_duplicado_na_rodada').length,
       falha_count: resultados.filter(r => r.status === 'falha').length,
       sem_telefone_count: resultados.filter(r => r.status === 'sem_telefone_valido').length,
       detalhes: resultados
