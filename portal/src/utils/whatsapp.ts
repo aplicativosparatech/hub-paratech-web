@@ -437,6 +437,7 @@ export async function sendWhatsAppMessage({
     if (effectiveMediaUrl) {
       try {
         const mediaUrlEndpoint = `${endpoint}/message/sendMedia/${instance}`
+        const mediaPayload = effectiveMediaUrl.startsWith("data:") ? effectiveMediaUrl.split(",")[1] : effectiveMediaUrl
         const mediaResp = await fetch(mediaUrlEndpoint, {
           method: "POST",
           headers: {
@@ -445,11 +446,11 @@ export async function sendWhatsAppMessage({
           },
           body: JSON.stringify({
             number: cleanNumber,
-            mediaMessage: {
-              mediatype: "image",
-              caption: formattedMessage,
-              media: effectiveMediaUrl
-            }
+            mediatype: "image",
+            mimetype: "image/png",
+            caption: formattedMessage,
+            media: mediaPayload,
+            fileName: "logo-paratech.png"
           })
         })
         if (mediaResp.ok) {
