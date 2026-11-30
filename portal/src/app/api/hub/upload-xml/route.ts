@@ -228,6 +228,9 @@ export async function POST(request: Request) {
     const cleanEmitDoc = limparDocumento(cnpjEmitente)
     const cleanClienteIE = (cliente.inscricao_estadual || '').replace(/\D/g, '')
     const cleanEmitIE = (ieEmitente || '').replace(/\D/g, '')
+    // Normalização de zeros à esquerda da Inscrição Estadual (ex: 0052774190037 vs 052774190037)
+    const normClienteIE = cleanClienteIE.replace(/^0+/, '')
+    const normEmitIE = cleanEmitIE.replace(/^0+/, '')
 
     // Se for pasta de vendas, o emitente (<emit>) DEVE ser estritamente a empresa do cliente cadastrado
     let isCnpjDivergente = false
@@ -240,7 +243,7 @@ export async function POST(request: Request) {
       } else if (cleanClienteDoc && cleanEmitDoc !== cleanClienteDoc) {
         isCnpjDivergente = true
         motivoDivergencia = `Emitente (${cnpjEmitente || 'Desconhecido'}${xNomeEmitente ? ' - ' + xNomeEmitente : ''}) não pertence à empresa (${cliente.cnpj} - ${cliente.razao_social || ''}).`
-      } else if (cleanClienteIE && cleanEmitIE && cleanClienteIE !== cleanEmitIE && cleanEmitIE.toUpperCase() !== 'ISENTO') {
+      } else if (normClienteIE && normEmitIE && normClienteIE !== normEmitIE && cleanEmitIE.toUpperCase() !== 'ISENTO') {
         isCnpjDivergente = true
         motivoDivergencia = `Inscrição Estadual do emitente (${ieEmitente}) diverge da cadastrada no sistema (${cliente.inscricao_estadual}).`
       }
