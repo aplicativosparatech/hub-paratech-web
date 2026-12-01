@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { confirmarPagamentoFatura } from '@/utils/paymentConfirmation'
 import { sendWhatsAppMessage } from '@/utils/whatsapp'
+import { verificarPagamentoInfinitePay } from '@/utils/infinitepay'
 
 export async function POST(request: Request) {
   try {
@@ -20,35 +21,55 @@ export async function POST(request: Request) {
 
     const supabase = createAdminClient()
 
-    // Estrutura de dados comumente enviada por webhooks da InfinitePay / CloudWalk
-    const event = body.event || body.type || body.status || 'transaction.paid'
-    
-    // Extrai o valor pago
-    let rawAmount = body.amount ?? body.data?.amount ?? body.value ?? body.data?.value ?? 0
+    // Campos oficiais do Webhook de Checkout da InfinitePay (order_nsu, transaction_nsu, invoice_slug/slug, paid_amount, capture_method)
+    const orderNsu = body.order_nsu || body.data?.order_nsu || null
+    const transactionNsu = body.transaction_nsu || body.data?.transaction_nsu || null
+    const slug = body.invoice_slug || body.slug || body.data?.invoice_slug || body.data?.slug || null
+    const paidAmountCents = body.paid_amount ?? body.data?.paid_amount ?? null
+    const captureMethod = body.capture_method || body.data?.capture_method || null
+    const isCheckoutWebhook = Boolean(orderNsu || transactionNsu || slug || paidAmountCents !== null)
+
+    const event = body.event || body.type || body.status || (isCheckoutWebhook && Number(paidAmountCents ?? body.amount ?? 0) > 0 ? 'transaction.paid' : '')
+
+    // Extrai o valor pago (InfinitePay Checkout envia em centavos)
+    let rawAmount = paidAmountCents ?? body.amount ?? body.data?.amount ?? body.value ?? body.data?.value ?? 0
     if (typeof rawAmount === 'string') rawAmount = parseFloat(rawAmount.replace(',', '.'))
-    const amount = rawAmount > 500 ? rawAmount / 100 : rawAmount // se vier em centavos
+    const amount = isCheckoutWebhook
+      ? Number(rawAmount) / 100
+      : rawAmount > 500 ? rawAmount / 100 : Number(rawAmount)
 
     // 1. Identificação da Fatura por múltiplos identificadores
-    let invoiceId: string | null = 
-      body.metadata?.invoice_id || 
-      body.data?.metadata?.invoice_id || 
-      body.invoice_id || 
-      body.order_id || 
-      body.data?.order_id || 
-      body.reference_id || 
-      body.data?.reference_id || 
+    const invoiceId: string | null =
+      orderNsu ||
+      body.metadata?.invoice_id ||
+      body.data?.metadata?.invoice_id ||
+      body.invoice_id ||
+      body.order_id ||
+      body.data?.order_id ||
+      body.reference_id ||
+      body.data?.reference_id ||
       null
 
-    const txid = body.txid || body.transaction?.txid || body.data?.txid || body.end_to_end_id || ''
+    const txid = transactionNsu || body.txid || body.transaction?.txid || body.data?.txid || body.end_to_end_id || ''
 
     let fatura: any = null
 
     // Busca direta por ID se vier formatado como UUID
-    if (invoiceId && invoiceId.includes('-')) {
+    if (invoiceId && String(invoiceId).includes('-')) {
       const { data } = await supabase
         .from('faturas')
         .select('*, clientes ( id, razao_social, nome_fantasia, whatsapp )')
         .eq('id', invoiceId)
+        .maybeSingle()
+      fatura = data
+    }
+
+    // Busca por infinitepay_slug salvo na fatura
+    if (!fatura && slug) {
+      const { data } = await supabase
+        .from('faturas')
+        .select('*, clientes ( id, razao_social, nome_fantasia, whatsapp )')
+        .eq('infinitepay_slug', slug)
         .maybeSingle()
       fatura = data
     }
@@ -86,19 +107,52 @@ export async function POST(request: Request) {
     }
 
     // 2. EVENTO: PAGAMENTO CONFIRMADO
-    const isPaidEvent = 
-      event === 'transaction.paid' || 
-      event === 'payment.succeeded' || 
-      event === 'paid' || 
-      event === 'CONFIRMED' || 
-      event === 'RECEIVED' || 
+    let verificadoNaApi = false
+    let valorVerificado = amount
+    if (transactionNsu && (slug || fatura.infinitepay_slug)) {
+      const check = await verificarPagamentoInfinitePay({
+        orderNsu: String(invoiceId || fatura.id),
+        transactionNsu: String(transactionNsu),
+        slug: String(slug || fatura.infinitepay_slug),
+      })
+      if (check.success && check.paid) {
+        verificadoNaApi = true
+        if (check.paid_amount && check.paid_amount > 0) {
+          valorVerificado = check.paid_amount
+        }
+      } else if (check.success && !check.paid && !paidAmountCents) {
+        return NextResponse.json({
+          success: false,
+          message: 'Pagamento ainda não confirmado na API da InfinitePay.'
+        }, { status: 200 })
+      }
+    }
+
+    const isPaidEvent =
+      verificadoNaApi ||
+      (isCheckoutWebhook && Number(paidAmountCents ?? 0) > 0) ||
+      event === 'transaction.paid' ||
+      event === 'payment.succeeded' ||
+      event === 'paid' ||
+      event === 'CONFIRMED' ||
+      event === 'RECEIVED' ||
       event === 'approved' ||
       event === 'success'
 
     if (isPaidEvent) {
+      if (transactionNsu || slug) {
+        await supabase
+          .from('faturas')
+          .update({
+            ...(transactionNsu ? { infinitepay_transaction_nsu: String(transactionNsu) } : {}),
+            ...(slug ? { infinitepay_slug: String(slug) } : {}),
+          })
+          .eq('id', fatura.id)
+      }
+
       const resultado = await confirmarPagamentoFatura(fatura.id, {
-        provedor: 'infinitepay',
-        amountPago: amount > 0 ? amount : Number(fatura.valor),
+        provedor: captureMethod ? `infinitepay (${captureMethod})` : 'infinitepay',
+        amountPago: valorVerificado > 0 ? valorVerificado : Number(fatura.valor),
         txid: txid || undefined,
         notificarCliente: true,
         notificarAdmin: true

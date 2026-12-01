@@ -31,6 +31,7 @@ export interface DadosParaMensagem {
     data_vencimento: string
     competencia?: string | null
     qr_code_payload?: string | null
+    payment_url?: string | null
     status?: string | null
   }
   encargos?: {
@@ -79,7 +80,7 @@ export function gerarMensagemCobranca(
     customBaseUrl ||
     process.env.NEXT_PUBLIC_APP_URL ||
     process.env.NEXT_PUBLIC_SITE_URL ||
-    'https://hub-paratech-web.vercel.app'
+    'https://hub.paratechsolucoes.com.br'
   ).replace(/\/+$/, '')
 
   // 1. Extração de variáveis com fallback seguro
@@ -118,16 +119,31 @@ export function gerarMensagemCobranca(
   const linkFatura = `${baseUrl}/fatura/${fatura.id}`
   const linkQrCode = `${baseUrl}/api/fatura-publica/${fatura.id}/qrcode`
   const pixCopiaCola = (fatura.qr_code_payload || '').trim()
+  const paymentUrl = (fatura.payment_url || '').trim()
 
   const bannerHeader = `🏢 *PARATECH TECNOLOGIA & SISTEMAS*\n─────────────────────────────\n`
 
-  const linksPagamento = [
-    `📄 *Visualizar Fatura Completa & QR Code:*`,
-    `${linkFatura}`,
-    ``,
-    `🖼️ *Abrir Imagem do QR Code Pix:*`,
-    `${linkQrCode}`
-  ].join('\n')
+  const linksLista: string[] = []
+  if (paymentUrl) {
+    linksLista.push(
+      `💳 *Pagar Agora via InfinitePay (Pix ou Cartão):*`,
+      `${paymentUrl}`,
+      ``
+    )
+  }
+  linksLista.push(
+    `📄 *Visualizar Fatura Completa:*`,
+    `${linkFatura}`
+  )
+  if (pixCopiaCola) {
+    linksLista.push(
+      ``,
+      `🖼️ *Abrir Imagem do QR Code Pix:*`,
+      `${linkQrCode}`
+    )
+  }
+
+  const linksPagamento = linksLista.join('\n')
 
   const pixBloco = pixCopiaCola
     ? `\n\n${linksPagamento}\n\n🔑 *Pix Copia e Cola:*\n\`\`\`${pixCopiaCola}\`\`\``

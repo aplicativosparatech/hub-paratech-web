@@ -29,6 +29,7 @@ interface FaturaData {
   valor_juros: number
   status: string
   qr_code_payload: string | null
+  payment_url?: string | null
   pago_em: string | null
   created_at: string
 }
@@ -54,7 +55,8 @@ export default function FaturaPublicaPage({ params }: { params: Promise<{ id: st
   const carregarFatura = async (silencioso = false) => {
     if (!silencioso) setLoading(true)
     try {
-      const res = await fetch(`/api/fatura-publica/${faturaId}`)
+      const qs = typeof window !== 'undefined' ? window.location.search : ''
+      const res = await fetch(`/api/fatura-publica/${faturaId}${qs}`)
       const data = await res.json()
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Fatura não encontrada')
@@ -222,12 +224,30 @@ export default function FaturaPublicaPage({ params }: { params: Promise<{ id: st
               </div>
             </div>
 
-            {/* Bloco de Pagamento PIX (se ainda pendente) */}
+            {/* Bloco de Pagamento PIX / InfinitePay (se ainda pendente) */}
             {!isPago && (
-              <div className="bg-slate-50 rounded-2xl p-6 border border-slate-200 text-center">
-                <div className="inline-flex items-center gap-2 px-3 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full mb-4">
-                  <span>⚡ Liberação Automática Imediata via Pix</span>
+              <div className="bg-slate-50 rounded-2xl p-6 border border-slate-200 text-center space-y-5">
+                <div className="inline-flex items-center gap-2 px-3 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full">
+                  <span>⚡ Liberação Automática Imediata após o Pagamento</span>
                 </div>
+
+                {/* Botão Link Checkout InfinitePay (Pix / Cartão) */}
+                {fatura.payment_url && (
+                  <div className="bg-white rounded-2xl p-5 border-2 border-emerald-200 shadow-sm">
+                    <p className="text-xs font-semibold text-slate-600 mb-3">
+                      Pague diretamente no ambiente seguro da <strong>InfinitePay</strong> via Pix ou Cartão com baixa automática imediata:
+                    </p>
+                    <a
+                      href={fatura.payment_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-lg shadow-emerald-600/20 transition active:scale-95"
+                    >
+                      <span>💳 Pagar Online via InfinitePay (Pix / Cartão)</span>
+                      <ExternalLink size={16} />
+                    </a>
+                  </div>
+                )}
 
                 {qrCodeDataUrl ? (
                   <div className="flex flex-col items-center">
@@ -241,15 +261,15 @@ export default function FaturaPublicaPage({ params }: { params: Promise<{ id: st
                         className="rounded-lg"
                       />
                     </div>
-                    <p className="text-xs text-slate-500 mb-4 max-w-sm">
+                    <p className="text-xs text-slate-500 mb-2 max-w-sm">
                       Aponte a câmera do aplicativo do seu banco para o QR Code acima para pagar.
                     </p>
                   </div>
-                ) : (
+                ) : !fatura.payment_url ? (
                   <div className="p-6 text-center text-slate-400 text-sm">
-                    Carregando QR Code Pix...
+                    Carregando opções de pagamento Pix...
                   </div>
-                )}
+                ) : null}
 
                 {/* Pix Copia e Cola */}
                 {fatura.qr_code_payload && (

@@ -70,10 +70,23 @@ export async function GET(request: Request) {
       return NextResponse.json({ message: 'Nenhuma API de WhatsApp ativa encontrada. Abortando alertas.' })
     }
 
-    // 3. Se for dia 01 e o Cron estiver ATIVO (e não for filtro exclusivo de inadimplentes), executa rotina do 1º dia
-    if (hoje.getDate() === 1 && tipoFiltro !== 'inadimplentes') {
+    // 3. Se for dia 01 (horário de Brasília) e o Cron estiver ATIVO (e não for filtro exclusivo de inadimplentes), executa rotina do 1º dia
+    const skipDia01 = url.searchParams.get('skip_dia_01') === 'true'
+    const isPrimeiroDiaAntesDoHorarioInicial =
+      agoraSp.getFullYear() === 2026 &&
+      agoraSp.getMonth() === 11 &&
+      agoraSp.getDate() === 1 &&
+      horaSp < 15 &&
+      !forcar
+
+    if (
+      agoraSp.getDate() === 1 &&
+      tipoFiltro !== 'inadimplentes' &&
+      !skipDia01 &&
+      !isPrimeiroDiaAntesDoHorarioInicial
+    ) {
       try {
-        await executarRotinaPrimeiroDiaDoMes({ dataReferencia: hoje })
+        await executarRotinaPrimeiroDiaDoMes({ dataReferencia: agoraSp })
       } catch (err) {
         console.error('Erro ao executar rotina do 1º dia do mês no Cron:', err)
       }

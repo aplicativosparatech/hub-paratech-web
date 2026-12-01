@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { obterOuGerarPixFatura } from '@/utils/pix'
 import { calcularCompetenciaEMesAnterior } from '@/utils/billing'
+import { verificarPagamentoInfinitePay } from '@/utils/infinitepay'
+import { confirmarPagamentoFatura } from '@/utils/paymentConfirmation'
 
 export async function GET(
   request: Request,
@@ -9,6 +11,10 @@ export async function GET(
 ) {
   try {
     const { id } = await params
+    const url = new URL(request.url)
+    const transactionNsu = url.searchParams.get('transaction_nsu')
+    const slugParam = url.searchParams.get('slug') || url.searchParams.get('invoice_slug')
+    const orderNsuParam = url.searchParams.get('order_nsu')
 
     if (!id) {
       return NextResponse.json({ error: 'ID da fatura não fornecido' }, { status: 400 })
@@ -20,7 +26,7 @@ export async function GET(
       .from('faturas')
       .select(`
         id, competencia, data_vencimento, valor, valor_original, valor_multa, valor_juros,
-        status, qr_code_payload, pago_em, created_at,
+        status, qr_code_payload, payment_url, infinitepay_slug, infinitepay_transaction_nsu, pago_em, created_at,
         clientes (
           razao_social, nome_fantasia, cnpj, nome_sistema_utilizado
         )
@@ -34,14 +40,53 @@ export async function GET(
 
     const cliente: any = Array.isArray(fatura.clientes) ? fatura.clientes[0] : fatura.clientes
 
-    // Se estiver pendente e sem Pix, gera automaticamente
+    let statusAtual = fatura.status
+    let pagoEmAtual = fatura.pago_em
+
+    // Se o cliente retornou da tela de pagamento InfinitePay com transaction_nsu, verifica e confirma na hora
+    if (statusAtual === 'pendente' && transactionNsu && (slugParam || fatura.infinitepay_slug)) {
+      try {
+        const check = await verificarPagamentoInfinitePay({
+          orderNsu: orderNsuParam || fatura.id,
+          transactionNsu,
+          slug: slugParam || fatura.infinitepay_slug,
+        })
+
+        if (check.success && check.paid) {
+          await supabase
+            .from('faturas')
+            .update({
+              infinitepay_transaction_nsu: transactionNsu,
+              ...(slugParam ? { infinitepay_slug: slugParam } : {}),
+            })
+            .eq('id', fatura.id)
+
+          await confirmarPagamentoFatura(fatura.id, {
+            provedor: check.capture_method ? `infinitepay (${check.capture_method})` : 'infinitepay',
+            amountPago: check.paid_amount && check.paid_amount > 0 ? check.paid_amount : Number(fatura.valor),
+            txid: transactionNsu,
+            notificarCliente: true,
+            notificarAdmin: true,
+          })
+
+          statusAtual = 'pago'
+          pagoEmAtual = new Date().toISOString()
+        }
+      } catch (errCheck) {
+        console.error('Falha ao verificar retorno InfinitePay:', errCheck)
+      }
+    }
+
+    // Se estiver pendente e sem Pix ou sem Link Checkout, gera automaticamente
     let qrCodePayload = fatura.qr_code_payload
-    if (!qrCodePayload && fatura.status === 'pendente') {
+    let paymentUrl = fatura.payment_url
+    if (statusAtual === 'pendente' && (!qrCodePayload || !paymentUrl)) {
       try {
         const pixRes = await obterOuGerarPixFatura(id)
-        qrCodePayload = pixRes.qr_code_payload
+        if (pixRes.qr_code_payload) qrCodePayload = pixRes.qr_code_payload
+        if (pixRes.payment_url) paymentUrl = pixRes.payment_url
       } catch (errPix) {
-        console.error('Falha ao gerar Pix para fatura pública:', errPix)
+        console.error('Falha ao gerar Pix/Link para fatura pública:', errPix)
       }
     }
 
@@ -58,9 +103,10 @@ export async function GET(
         valor_original: fatura.valor_original ? Number(fatura.valor_original) : Number(fatura.valor),
         valor_multa: Number(fatura.valor_multa || 0),
         valor_juros: Number(fatura.valor_juros || 0),
-        status: fatura.status,
+        status: statusAtual,
         qr_code_payload: qrCodePayload,
-        pago_em: fatura.pago_em,
+        payment_url: paymentUrl,
+        pago_em: pagoEmAtual,
         created_at: fatura.created_at
       },
       cliente: {

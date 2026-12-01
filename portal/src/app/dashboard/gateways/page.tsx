@@ -11,17 +11,28 @@ export default function GatewaysPage() {
   const [gateways, setGateways] = useState<any[]>([])
 
   // Store forms in state
-  const [inf, setInf] = useState({ is_ativo: false, client_id: '', client_secret: '', wallet_id: '', api_key: '' })
+  const [inf, setInf] = useState({ is_ativo: false, client_id: '', client_secret: '', wallet_id: '', api_key: '', handle: '' })
   const [mp, setMp] = useState({ is_ativo: false, api_key: '' })
+  const [testandoInf, setTestandoInf] = useState(false)
+  const [testeInfRes, setTesteInfRes] = useState<{ ok: boolean; msg: string; url?: string } | null>(null)
 
   useEffect(() => {
     async function fetchGateways() {
-      const { data } = await supabase.from('gateways').select('*')
+      const [{ data }, { data: intInf }] = await Promise.all([
+        supabase.from('gateways').select('*'),
+        supabase.from('integracoes').select('credenciais').eq('provedor', 'infinitepay').maybeSingle(),
+      ])
       if (data) {
         setGateways(data)
         const infinite = data.find(g => g.provedor === 'infinitepay')
         const mercado = data.find(g => g.provedor === 'mercadopago')
-        if (infinite) setInf(infinite)
+        if (infinite) {
+          setInf({
+            ...infinite,
+            handle: intInf?.credenciais?.handle || intInf?.credenciais?.infinite_tag || '',
+            wallet_id: intInf?.credenciais?.chave_pix || infinite.wallet_id || '',
+          })
+        }
         if (mercado) setMp(mercado)
       }
       setLoading(false)
@@ -31,25 +42,62 @@ export default function GatewaysPage() {
 
   const handleSave = async (provedor: string, payload: any) => {
     setSaving(true)
-    const { error } = await supabase.from('gateways').update(payload).eq('provedor', provedor)
+    const { handle, ...dbPayload } = payload
+    const { error } = await supabase.from('gateways').update(dbPayload).eq('provedor', provedor)
     if (error) {
       toast.error('Erro ao salvar: ' + error.message)
     } else {
       // Sincroniza na tabela integracoes
+      const credenciaisPayload =
+        provedor === 'infinitepay'
+          ? {
+              api_key: payload.api_key || payload.client_secret || '',
+              secret_key: payload.api_key || payload.client_secret || '',
+              handle: handle || '',
+              infinite_tag: handle || '',
+              wallet_id: payload.wallet_id || '',
+              chave_pix: payload.wallet_id || '',
+            }
+          : {
+              api_key: payload.api_key || payload.client_secret || '',
+              access_token: payload.api_key || '',
+              wallet_id: payload.wallet_id || '',
+            }
+
       await supabase.from('integracoes').upsert({
         provedor,
         tipo: 'gateway',
         is_ativo: payload.is_ativo,
-        credenciais: {
-          api_key: payload.api_key || payload.client_secret || '',
-          wallet_id: payload.wallet_id || '',
-          chave_pix: payload.wallet_id || ''
-        }
+        credenciais: credenciaisPayload,
       }, { onConflict: 'provedor' })
 
       toast.success(`Configuração da ${provedor} salva com sucesso!`)
     }
     setSaving(false)
+  }
+
+  const handleTestarInfinitePay = async () => {
+    setTestandoInf(true)
+    setTesteInfRes(null)
+    try {
+      const res = await fetch('/api/gateways/testar-infinitepay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ handle: inf.handle, chave_pix: inf.wallet_id, valor: 1.0 }),
+      })
+      const data = await res.json()
+      if (data.success) {
+        setTesteInfRes({ ok: true, msg: data.message, url: data.payment_url })
+        toast.success('Link de teste gerado na InfinitePay!')
+      } else {
+        setTesteInfRes({ ok: false, msg: data.error })
+        toast.error(data.error || 'Erro ao testar InfinitePay')
+      }
+    } catch (e: any) {
+      setTesteInfRes({ ok: false, msg: e?.message || 'Erro de rede' })
+    } finally {
+      setTestandoInf(false)
+    }
   }
 
   if (loading) return <div className="p-8">Carregando...</div>
@@ -74,24 +122,44 @@ export default function GatewaysPage() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="md:col-span-2 bg-blue-50 border border-blue-200 rounded-lg p-3 text-xs text-blue-800">
-              <span className="font-semibold">💡 Modelo da InfinitePay:</span> A InfinitePay agora utiliza apenas a <strong>API Key (Token de API)</strong>. Você não precisa de Client ID nem Client Secret para utilizar o gateway.
+              <span className="font-semibold">💡 Checkout InfinitePay:</span> Informe sua <strong>InfiniteTag / Handle</strong> (ex: <code className="bg-white/80 px-1 rounded">paratech</code> ou <code className="bg-white/80 px-1 rounded">$paratech</code>) para gerar links oficiais de pagamento (Pix + Cartão) e opcionalmente sua Chave Pix BACEN para gerar QR Code direto.
             </div>
             <div className="md:col-span-2">
-              <label className="block text-sm font-medium text-slate-700 mb-1">API Key / Token de API (Obrigatório)</label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">InfiniteTag / Handle da Conta (Obrigatório para Link Checkout)</label>
+              <input type="text" className="w-full px-4 py-2 rounded-lg border border-slate-200 font-mono text-sm"
+                placeholder="Ex: $paratech ou paratech"
+                value={inf.handle || ''}
+                onChange={e => setInf({ ...inf, handle: e.target.value })} />
+              <p className="text-xs text-slate-500 mt-1">Não use UUID de carteira neste campo; use a InfiniteTag da sua conta InfinitePay.</p>
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-sm font-medium text-slate-700 mb-1">Chave Pix BACEN (Opcional — CNPJ, E-mail, Telefone ou EVP)</label>
+              <input type="text" className="w-full px-4 py-2 rounded-lg border border-slate-200 font-mono text-sm"
+                placeholder="Ex: CNPJ, e-mail, +5537999999999 ou chave aleatória EVP"
+                value={inf.wallet_id || ''} onChange={e => setInf({ ...inf, wallet_id: e.target.value })} />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-sm font-medium text-slate-700 mb-1">API Key / Token de API (Opcional)</label>
               <input type="password" className="w-full px-4 py-2 rounded-lg border border-slate-200"
                 placeholder="inchk_... ou seu Token de API da InfinitePay"
                 value={inf.api_key || inf.client_secret || ''}
-                onChange={e => setInf({...inf, api_key: e.target.value, client_secret: e.target.value})} />
-              <p className="text-xs text-slate-500 mt-1">Cole aqui o Token que você gerou no app da InfinitePay.</p>
+                onChange={e => setInf({ ...inf, api_key: e.target.value, client_secret: e.target.value })} />
             </div>
-            <div className="md:col-span-2">
-              <label className="block text-sm font-medium text-slate-700 mb-1">InfiniteTag / Chave PIX / Wallet ID (Opcional)</label>
-              <input type="text" className="w-full px-4 py-2 rounded-lg border border-slate-200"
-                placeholder="Ex: $sua_loja, CNPJ ou chave PIX da sua conta InfinitePay"
-                value={inf.wallet_id || ''} onChange={e => setInf({...inf, wallet_id: e.target.value})} />
-            </div>
+            {testeInfRes && (
+              <div className={`md:col-span-2 rounded-lg p-3 text-xs border ${testeInfRes.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-800'}`}>
+                <p className="font-semibold">{testeInfRes.msg}</p>
+                {testeInfRes.url && (
+                  <a href={testeInfRes.url} target="_blank" rel="noopener noreferrer" className="underline font-bold mt-1 inline-block">
+                    Abrir Link de Teste Gerado
+                  </a>
+                )}
+              </div>
+            )}
           </div>
-          <div className="mt-6 flex justify-end">
+          <div className="mt-6 flex flex-wrap gap-3 justify-end">
+            <button type="button" onClick={handleTestarInfinitePay} disabled={testandoInf} className="bg-emerald-600 text-white px-5 py-2 rounded-lg font-medium hover:bg-emerald-700 disabled:opacity-50">
+              {testandoInf ? 'Testando...' : 'Testar Link InfinitePay'}
+            </button>
             <button onClick={() => handleSave('infinitepay', inf)} disabled={saving} className="bg-blue-600 text-white px-6 py-2 rounded-lg font-medium hover:bg-blue-700 disabled:opacity-50">
               Salvar InfinitePay
             </button>

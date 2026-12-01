@@ -1,90 +1,276 @@
 import { createAdminClient } from '@/utils/supabase/admin'
 
+export interface InfinitePayConfig {
+  is_ativo: boolean
+  handle: string // InfiniteTag sem o '$'
+  apiKey: string
+  chavePix: string
+}
+
+export function isChavePixValidaBacen(val?: string | null): boolean {
+  if (!val) return false
+  const s = val.trim()
+  if (!s) return false
+  // 1. E-mail
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return true
+  // 2. EVP (UUID v4 de 36 chars com hífens)
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return true
+  // 3. Telefone (+55...)
+  if (/^\+55\d{10,11}$/.test(s)) return true
+  // 4. CPF (11 dígitos) ou CNPJ (14 dígitos)
+  const digits = s.replace(/\D/g, '')
+  if (digits.length === 11 || digits.length === 14) return true
+  return false
+}
+
+export function normalizarHandleInfinitePay(raw?: string | null): string {
+  if (!raw) return ''
+  let s = raw.trim()
+  // Remove '$' inicial caso o usuário cole '$paratech'
+  if (s.startsWith('$') || s.startsWith('@')) {
+    s = s.substring(1).trim()
+  }
+  // Se for um UUID (36 chars), não é um Handle/InfiniteTag de checkout público (provavelmente é Wallet ID antigo ou EVP)
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) {
+    return ''
+  }
+  return s
+}
+
+export async function obterCredenciaisInfinitePay(): Promise<InfinitePayConfig> {
+  const supabase = createAdminClient()
+
+  const [intRes, gwRes] = await Promise.all([
+    supabase
+      .from('integracoes')
+      .select('*')
+      .eq('tipo', 'gateway')
+      .eq('provedor', 'infinitepay')
+      .maybeSingle(),
+    supabase
+      .from('gateways')
+      .select('*')
+      .eq('provedor', 'infinitepay')
+      .maybeSingle()
+  ])
+
+  const infInt = intRes.data
+  const infGw = gwRes.data
+  const creds = infInt?.credenciais || {}
+
+  const is_ativo = Boolean(infInt?.is_ativo || infGw?.is_ativo)
+  const apiKey = String(creds.api_key || infGw?.api_key || creds.secret_key || infGw?.client_secret || '').trim()
+
+  const rawHandle = String(
+    creds.handle ||
+    creds.infinite_tag ||
+    creds.wallet_id ||
+    infGw?.wallet_id ||
+    ''
+  ).trim()
+
+  const handle = normalizarHandleInfinitePay(rawHandle)
+
+  // Chave Pix explícita ou detectada
+  let chavePix = String(creds.chave_pix || '').trim()
+  if (!chavePix) {
+    const candidatos = [creds.wallet_id, creds.infinite_tag, infGw?.wallet_id]
+    for (const cand of candidatos) {
+      if (isChavePixValidaBacen(cand)) {
+        chavePix = String(cand).trim()
+        break
+      }
+    }
+  }
+
+  return { is_ativo, handle, apiKey, chavePix }
+}
+
 interface CreatePaymentLinkParams {
-  amount: number; // Ex: 150.00
-  customerName: string;
-  customerEmail?: string;
-  invoiceId: string;
+  amount: number // Ex: 150.00
+  description?: string
+  customerName?: string
+  customerEmail?: string
+  customerPhone?: string
+  invoiceId: string
+  baseUrl?: string
+  handleOverride?: string
 }
 
 export async function createInfinitePayLink({
   amount,
+  description,
   customerName,
   customerEmail,
-  invoiceId
-}: CreatePaymentLinkParams) {
-  const supabase = createAdminClient()
+  customerPhone,
+  invoiceId,
+  baseUrl = 'https://hub.paratechsolucoes.com.br',
+  handleOverride
+}: CreatePaymentLinkParams): Promise<{
+  success: boolean
+  payment_url?: string
+  slug?: string
+  error?: string
+  raw?: any
+}> {
+  const cfg = await obterCredenciaisInfinitePay()
+  const handle = normalizarHandleInfinitePay(handleOverride) || cfg.handle
 
-  // 1. Busca as credenciais ativas da InfinitePay
-  const { data: integracao } = await supabase
-    .from('integracoes')
-    .select('*')
-    .eq('tipo', 'gateway')
-    .eq('provedor', 'infinitepay')
-    .eq('is_ativo', true)
-    .single()
-
-  if (!integracao) {
-    throw new Error('InfinitePay não está configurada ou não está ativa.')
+  if (!cfg.is_ativo && !handleOverride) {
+    return { success: false, error: 'Gateway InfinitePay não está ativo no sistema.' }
   }
 
-  const creds = integracao.credenciais || {}
-  const token = (creds.api_key || creds.api_token || creds.secret_key || creds.client_secret || '').trim()
-  const clientId = (creds.client_id || '').trim()
-
-  if (!token) {
-    throw new Error('API Key / Token de API da InfinitePay não configurado no painel de integrações.')
+  if (!handle) {
+    return {
+      success: false,
+      error: 'InfiniteTag (Handle) não configurada. Informe sua InfiniteTag (ex: sualoja ou $sualoja) no card da InfinitePay em Integrações.'
+    }
   }
 
-  // Chamada oficial à API da InfinitePay / Cloudwalk
-  // Em produção, usa o token/API Key para gerar o link ou QR Code Pix
-  const url = 'https://api.infinitepay.io/v2/transactions'
+  const priceCents = Math.max(100, Math.round(Number(amount) * 100))
+  const cleanSiteUrl = baseUrl.replace(/\/+$/, '')
+
+  const payload: Record<string, any> = {
+    handle,
+    items: [
+      {
+        quantity: 1,
+        price: priceCents,
+        description: (description || `Fatura Hub Paratech #${invoiceId.slice(0, 8)}`).substring(0, 120)
+      }
+    ],
+    order_nsu: invoiceId,
+    redirect_url: `${cleanSiteUrl}/fatura/${invoiceId}`,
+    webhook_url: `${cleanSiteUrl}/api/webhooks/infinitepay`
+  }
+
+  // Adiciona dados do cliente se válidos
+  if (customerName || customerEmail || customerPhone) {
+    const customer: Record<string, string> = {}
+    if (customerName) customer.name = customerName.substring(0, 80)
+    if (customerEmail && customerEmail.includes('@')) customer.email = customerEmail.trim().toLowerCase()
+    if (customerPhone) {
+      const digits = customerPhone.replace(/\D/g, '')
+      if (digits.length >= 10) {
+        customer.phone_number = digits.startsWith('55') ? `+${digits}` : `+55${digits}`
+      }
+    }
+    if (Object.keys(customer).length > 0) {
+      payload.customer = customer
+    }
+  }
+
+  const endpoints = [
+    'https://api.infinitepay.io/invoices/public/checkout/links',
+    'https://api.checkout.infinitepay.io/links'
+  ]
+
+  let ultimoErro = 'Erro ao comunicar com a InfinitePay.'
+
+  for (const url of endpoints) {
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      }
+      if (cfg.apiKey) {
+        headers['Authorization'] = `Bearer ${cfg.apiKey}`
+      }
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload)
+      })
+
+      const textResp = await response.text()
+      let data: any = null
+      try {
+        data = JSON.parse(textResp)
+      } catch {
+        data = { raw: textResp }
+      }
+
+      if (response.ok && (data?.url || data?.checkout_url || data?.link)) {
+        const paymentUrl = data.url || data.checkout_url || data.link
+        let slug = data.slug || ''
+        if (!slug && typeof paymentUrl === 'string') {
+          const matchSlug = paymentUrl.match(/\/([a-zA-Z0-9_-]+)(?:\?|$)/)
+          if (matchSlug) slug = matchSlug[1]
+        }
+
+        return {
+          success: true,
+          payment_url: paymentUrl,
+          slug,
+          raw: data
+        }
+      }
+
+      ultimoErro = data?.message || data?.error || `HTTP ${response.status}: ${textResp.slice(0, 200)}`
+      console.warn(`[InfinitePay Checkout] Falha em ${url}:`, ultimoErro)
+    } catch (err: any) {
+      ultimoErro = err?.message || String(err)
+      console.warn(`[InfinitePay Checkout] Exceção em ${url}:`, ultimoErro)
+    }
+  }
+
+  return {
+    success: false,
+    error: ultimoErro
+  }
+}
+
+export async function verificarPagamentoInfinitePay(params: {
+  handle?: string
+  orderNsu: string
+  transactionNsu: string
+  slug: string
+}): Promise<{
+  success: boolean
+  paid: boolean
+  amount?: number
+  paid_amount?: number
+  capture_method?: string
+  raw?: any
+}> {
+  const cfg = await obterCredenciaisInfinitePay()
+  const handle = normalizarHandleInfinitePay(params.handle) || cfg.handle
+
+  if (!handle || !params.orderNsu || !params.transactionNsu || !params.slug) {
+    return { success: false, paid: false }
+  }
 
   try {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${token}`,
-      'X-Api-Key': token
-    }
-    if (clientId) {
-      headers['X-Client-Id'] = clientId
-    }
-
-    const response = await fetch(url, {
+    const res = await fetch('https://api.infinitepay.io/invoices/public/checkout/payment_check', {
       method: 'POST',
-      headers,
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      },
       body: JSON.stringify({
-        amount: Math.round(amount * 100), // Em centavos
-        capture_method: 'pix',
-        metadata: {
-          invoice_id: invoiceId,
-          customer_name: customerName,
-          customer_email: customerEmail
-        }
+        handle,
+        order_nsu: params.orderNsu,
+        transaction_nsu: params.transactionNsu,
+        slug: params.slug
       })
     })
 
-    if (!response.ok) {
-      // Fallback amigável se as credenciais forem de sandbox/teste
-      const err = await response.text()
-      console.warn('InfinitePay API response:', err)
-      return {
-        payment_url: `https://pay.infinitepay.io/checkout/${invoiceId}?amount=${amount}`,
-        status: 'simulado'
-      }
+    if (!res.ok) {
+      return { success: false, paid: false }
     }
 
-    const data = await response.json()
+    const data = await res.json()
     return {
-      payment_url: data.checkout_url || data.payment_link || data.url,
-      pix_qrcode: data.pix_qrcode,
-      status: 'sucesso'
+      success: Boolean(data?.success ?? true),
+      paid: Boolean(data?.paid),
+      amount: data?.amount,
+      paid_amount: data?.paid_amount,
+      capture_method: data?.capture_method,
+      raw: data
     }
-  } catch (error: any) {
-    console.error('Erro na chamada InfinitePay:', error.message)
-    return {
-      payment_url: `https://pay.infinitepay.io/checkout/${invoiceId}?amount=${amount}`,
-      status: 'offline_fallback'
-    }
+  } catch (err) {
+    console.error('[InfinitePay payment_check] Erro:', err)
+    return { success: false, paid: false }
   }
 }

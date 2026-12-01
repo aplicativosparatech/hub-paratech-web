@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { PlugZap, CreditCard, MessageCircle, Mail, Eye, EyeOff, Save, Send, Calendar, Sliders, Bell, FileText, CheckCircle2, AlertTriangle, Cpu, Sparkles, Bot, ExternalLink, RefreshCw, Check, ShieldCheck, ShieldAlert, Zap, Server, Database, Building2, Layers, FileSpreadsheet, Code2, ChevronRight, Clock } from 'lucide-react'
+import { PlugZap, CreditCard, MessageCircle, Mail, Eye, EyeOff, Save, Send, Calendar, Sliders, Bell, FileText, CheckCircle2, AlertTriangle, Cpu, Sparkles, Bot, ExternalLink, RefreshCw, Check, Copy, ShieldCheck, ShieldAlert, Zap, Server, Database, Building2, Layers, FileSpreadsheet, Code2, ChevronRight, Clock } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { createClient } from '@/utils/supabase/client'
 import { useTableFeatures } from '@/hooks/useTableFeatures'
@@ -41,6 +41,14 @@ export default function IntegracoesPage() {
   const [loadingLogsAlterdata, setLoadingLogsAlterdata] = useState(false)
   const [cronAtivo, setCronAtivo] = useState(true)
   const [keyLogsWpp, setKeyLogsWpp] = useState(0)
+  const [testandoInfinitePay, setTestandoInfinitePay] = useState(false)
+  const [resultadoTesteInfinite, setResultadoTesteInfinite] = useState<{
+    ok: boolean
+    msg: string
+    payment_url?: string
+    aviso?: string | null
+  } | null>(null)
+  const [copiouWebhookInf, setCopiouWebhookInf] = useState(false)
   const [modalDisparo, setModalDisparo] = useState<{
     isOpen: boolean
     situacao: 'pre_vencimento' | 'no_vencimento' | 'atrasado_tolerancia' | 'bloqueado'
@@ -275,9 +283,75 @@ export default function IntegracoesPage() {
   }
 
   const handleCredencialChange = (provedor: string, key: string, value: string) => {
-    const current = getIntegracao(provedor)
-    const newCredenciais = { ...(current.credenciais || {}), [key]: value }
-    updateIntegracaoLocal(provedor, { credenciais: newCredenciais })
+    setIntegracoes(prev => {
+      const exists = prev.some(i => i.provedor === provedor)
+      if (exists) {
+        return prev.map(i =>
+          i.provedor === provedor
+            ? { ...i, credenciais: { ...(i.credenciais || {}), [key]: value } }
+            : i
+        )
+      }
+      return [
+        ...prev,
+        { id: crypto.randomUUID(), tipo: 'outros', provedor, is_ativo: false, credenciais: { [key]: value } } as Integracao,
+      ]
+    })
+  }
+
+  const handleCredenciaisBatchChange = (provedor: string, updates: Record<string, string>) => {
+    setIntegracoes(prev => {
+      const exists = prev.some(i => i.provedor === provedor)
+      if (exists) {
+        return prev.map(i =>
+          i.provedor === provedor
+            ? { ...i, credenciais: { ...(i.credenciais || {}), ...updates } }
+            : i
+        )
+      }
+      return [
+        ...prev,
+        { id: crypto.randomUUID(), tipo: 'outros', provedor, is_ativo: false, credenciais: updates } as Integracao,
+      ]
+    })
+  }
+
+  const handleTestarInfinitePay = async () => {
+    const item = getIntegracao('infinitepay')
+    const handle = item.credenciais?.handle || item.credenciais?.infinite_tag || ''
+    const chavePix = item.credenciais?.chave_pix || item.credenciais?.wallet_id || ''
+    setTestandoInfinitePay(true)
+    setResultadoTesteInfinite(null)
+    const tId = toast.loading('Gerando link de teste R$ 1,00 na InfinitePay...')
+    try {
+      const res = await fetch('/api/gateways/testar-infinitepay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ handle, chave_pix: chavePix, valor: 1.0 }),
+      })
+      const data = await res.json()
+      if (data.success && data.payment_url) {
+        setResultadoTesteInfinite({
+          ok: true,
+          msg: data.message || 'Link InfinitePay gerado com sucesso!',
+          payment_url: data.payment_url,
+          aviso: data.aviso_chave_pix || null,
+        })
+        toast.success('Link Checkout InfinitePay gerado com sucesso!', { id: tId })
+      } else {
+        setResultadoTesteInfinite({
+          ok: false,
+          msg: data.error || 'Falha ao gerar link na InfinitePay.',
+          aviso: data.aviso_chave_pix || null,
+        })
+        toast.error(data.error || 'Falha ao gerar link na InfinitePay.', { id: tId })
+      }
+    } catch (err: any) {
+      setResultadoTesteInfinite({ ok: false, msg: err?.message || 'Erro de conexão' })
+      toast.error(err?.message || 'Erro ao testar InfinitePay', { id: tId })
+    } finally {
+      setTestandoInfinitePay(false)
+    }
   }
 
   const toggleAtivo = (provedor: string, tipo: string) => {
@@ -474,7 +548,7 @@ export default function IntegracoesPage() {
             provedor: i.provedor,
             is_ativo: i.is_ativo,
             api_key: cleanCreds.api_key || cleanCreds.secret_key || null,
-            wallet_id: cleanCreds.wallet_id || cleanCreds.chave_pix || cleanCreds.infinite_tag || null
+            wallet_id: cleanCreds.chave_pix || cleanCreds.wallet_id || cleanCreds.infinite_tag || cleanCreds.handle || null
           }, { onConflict: 'provedor' })
         }
       }
@@ -643,7 +717,7 @@ export default function IntegracoesPage() {
               <div className="flex justify-between items-start mb-6">
                 <div>
                   <h3 className="text-xl font-bold text-slate-900">InfinitePay</h3>
-                  <p className="text-sm text-slate-500 mt-1">Taxas reduzidas para Pix e Cartão.</p>
+                  <p className="text-sm text-slate-500 mt-1">Checkout Oficial (Pix / Cartão) e Pix Direto com baixa automática.</p>
                 </div>
                 <label className="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" className="sr-only peer" checked={infinite.is_ativo} onChange={() => toggleAtivo('infinitepay', 'gateway')} />
@@ -651,36 +725,117 @@ export default function IntegracoesPage() {
                 </label>
               </div>
               <div className="space-y-4">
-                <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-xs text-blue-800">
-                  <span className="font-semibold">💡 Modelo Simplificado da InfinitePay:</span> A InfinitePay agora utiliza apenas a <strong>API Key (Token de API)</strong>. Não é mais necessário Client ID nem Secret Key.
+                <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-xs text-blue-800 space-y-1">
+                  <p><span className="font-semibold">💡 Como funciona o Link de Pagamento InfinitePay:</span> A API pública de Checkout da InfinitePay gera o link oficial (Pix + Cartão) usando apenas sua <strong>InfiniteTag / Handle</strong> (ex: <code className="bg-white/80 px-1 rounded">paratech</code> ou <code className="bg-white/80 px-1 rounded">$paratech</code>).</p>
+                  <p>Para enviar também o <strong>Pix Copia &amp; Cola</strong> direto no WhatsApp e QR Code na fatura, informe uma <strong>Chave Pix BACEN</strong> válida (CNPJ, E-mail, Telefone ou Chave Aleatória EVP).</p>
                 </div>
+
                 <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1">API Key / Token de API (Obrigatório)</label>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1">
+                    InfiniteTag / Handle da Conta (Obrigatório para Link InfinitePay)
+                  </label>
+                  <input
+                    type="text"
+                    value={infinite.credenciais?.handle ?? infinite.credenciais?.infinite_tag ?? ''}
+                    onChange={e => handleCredenciaisBatchChange('infinitepay', {
+                      handle: e.target.value,
+                      infinite_tag: e.target.value,
+                    })}
+                    className="w-full bg-slate-50 border border-slate-200 px-4 py-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono text-sm"
+                    placeholder="Ex: $paratech ou paratech (sem espaços)"
+                  />
+                  <p className="text-xs text-slate-500 mt-1">
+                    Encontre no App InfinitePay em <em>Início / Link de Pagamento / Sua InfiniteTag ($nome)</em>. <strong>Não</strong> use UUID de carteira neste campo.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1">
+                    Chave Pix BACEN Recebedora (Opcional — para QR Code &amp; Pix Copia e Cola)
+                  </label>
+                  <input
+                    type="text"
+                    value={infinite.credenciais?.chave_pix ?? infinite.credenciais?.wallet_id ?? ''}
+                    onChange={e => handleCredenciaisBatchChange('infinitepay', {
+                      chave_pix: e.target.value,
+                      wallet_id: e.target.value,
+                    })}
+                    className="w-full bg-slate-50 border border-slate-200 px-4 py-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono text-sm"
+                    placeholder="CNPJ, E-mail, +55DDD999999999 ou Chave Aleatória EVP"
+                  />
+                  <p className="text-xs text-slate-500 mt-1">
+                    Se preenchida com uma chave Pix válida no Banco Central, gera o QR Code Pix além do link oficial da InfinitePay.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1">API Key / Token de API (Opcional)</label>
                   <input
                     type="password"
                     value={infinite.credenciais?.api_key || infinite.credenciais?.secret_key || ''}
-                    onChange={e => {
-                      handleCredencialChange('infinitepay', 'api_key', e.target.value)
-                      handleCredencialChange('infinitepay', 'secret_key', e.target.value)
-                    }}
+                    onChange={e => handleCredenciaisBatchChange('infinitepay', {
+                      api_key: e.target.value,
+                      secret_key: e.target.value,
+                    })}
                     className="w-full bg-slate-50 border border-slate-200 px-4 py-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none"
                     placeholder="inchk_... ou seu Token de API da InfinitePay"
                   />
-                  <p className="text-xs text-slate-500 mt-1">Cole aqui o Token de API gerado no app da InfinitePay em <em>Vendas &gt; Checkout &gt; Configurações</em>.</p>
                 </div>
-                <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1">InfiniteTag / Chave Pix / Wallet ID (Opcional)</label>
-                  <input
-                    type="text"
-                    value={infinite.credenciais?.wallet_id || infinite.credenciais?.infinite_tag || ''}
-                    onChange={e => {
-                      handleCredencialChange('infinitepay', 'wallet_id', e.target.value)
-                      handleCredencialChange('infinitepay', 'infinite_tag', e.target.value)
-                    }}
-                    className="w-full bg-slate-50 border border-slate-200 px-4 py-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    placeholder="Sua InfiniteTag ($sua_loja), CNPJ ou Chave Pix"
-                  />
-                  <p className="text-xs text-slate-500 mt-1">Utilizado para identificação e QR Code dinâmico Pix.</p>
+
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-xs font-semibold text-slate-700">Webhook de Baixa Automática:</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText('https://hub.paratechsolucoes.com.br/api/webhooks/infinitepay')
+                        setCopiouWebhookInf(true)
+                        toast.success('URL do Webhook copiada!')
+                        setTimeout(() => setCopiouWebhookInf(false), 2500)
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+                    >
+                      {copiouWebhookInf ? <Check size={13} /> : <Copy size={13} />}
+                      {copiouWebhookInf ? 'Copiado!' : 'Copiar URL'}
+                    </button>
+                  </div>
+                  <code className="block text-[11px] font-mono text-slate-600 break-all">
+                    https://hub.paratechsolucoes.com.br/api/webhooks/infinitepay
+                  </code>
+                </div>
+
+                <div className="pt-2 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={handleTestarInfinitePay}
+                    disabled={testandoInfinitePay}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition disabled:opacity-60 cursor-pointer"
+                  >
+                    <Zap size={16} />
+                    {testandoInfinitePay ? 'Testando na InfinitePay...' : 'Testar Checkout InfinitePay (Gerar Link Teste R$ 1,00)'}
+                  </button>
+
+                  {resultadoTesteInfinite && (
+                    <div className={`rounded-xl p-3 text-xs border ${resultadoTesteInfinite.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-800'}`}>
+                      <p className="font-semibold">{resultadoTesteInfinite.msg}</p>
+                      {resultadoTesteInfinite.aviso && (
+                        <p className="mt-1 text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
+                          ⚠️ {resultadoTesteInfinite.aviso}
+                        </p>
+                      )}
+                      {resultadoTesteInfinite.payment_url && (
+                        <a
+                          href={resultadoTesteInfinite.payment_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-2 inline-flex items-center gap-1 text-emerald-700 font-bold underline"
+                        >
+                          <span>Abrir Link de Pagamento Gerado</span>
+                          <ExternalLink size={13} />
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

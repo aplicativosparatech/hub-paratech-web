@@ -1,10 +1,16 @@
 import { createAdminClient } from '@/utils/supabase/admin'
 import { calcularEncargosFatura } from '@/utils/billingCharges'
 import { limparDocumento } from '@/utils/cnpjAlfanumerico'
+import {
+  obterCredenciaisInfinitePay,
+  createInfinitePayLink,
+  isChavePixValidaBacen
+} from '@/utils/infinitepay'
 
 export interface GerarPixResult {
   qr_code_payload: string
   qr_code_base64?: string | null
+  payment_url?: string | null
   valor: number
   provedor: string
   modo_simulacao: boolean
@@ -145,7 +151,7 @@ export async function obterOuGerarPixFatura(
 
   const valorCobrar = encargos.valorTotal
 
-  // Se já possui QR Code gerado, NÃO forçar regeração e NÃO for mock antigo, reutiliza
+  // Se já possui QR Code e/ou Payment URL gerados sem encargos novos e sem ser mock, reutiliza
   const isMockAntigo = !fatura.qr_code_payload || 
     fatura.qr_code_payload.includes('mock-hubparatech') || 
     fatura.provedor_pagamento === 'mock'
@@ -154,9 +160,10 @@ export async function obterOuGerarPixFatura(
   const tag54Esperada = `54${String(valorFormatadoEsperado.length).padStart(2, '0')}${valorFormatadoEsperado}`
   const valorMudouNoPayload = fatura.qr_code_payload ? !fatura.qr_code_payload.includes(tag54Esperada) : true
 
-  if (fatura.qr_code_payload && !encargos.emAtraso && !options?.forcarRegeneracao && !isMockAntigo && !valorMudouNoPayload) {
+  if ((fatura.payment_url || (fatura.qr_code_payload && !isMockAntigo)) && !encargos.emAtraso && !options?.forcarRegeneracao && !valorMudouNoPayload) {
     return {
-      qr_code_payload: fatura.qr_code_payload,
+      qr_code_payload: fatura.qr_code_payload || '',
+      payment_url: fatura.payment_url || null,
       valor: valorCobrar,
       provedor: fatura.provedor_pagamento || 'salvo',
       modo_simulacao: false
@@ -177,25 +184,15 @@ export async function obterOuGerarPixFatura(
   }
 
   // 4. Buscar Gateways Ativos e Integrações unificadas
-  const { data: gateways } = await supabase.from('gateways').select('*')
-  const { data: integracoes } = await supabase.from('integracoes').select('*').eq('tipo', 'gateway')
+  const [{ data: gateways }, { data: integracoes }, infCfg] = await Promise.all([
+    supabase.from('gateways').select('*'),
+    supabase.from('integracoes').select('*').eq('tipo', 'gateway'),
+    obterCredenciaisInfinitePay()
+  ])
 
-  // Identifica configurações ativas tanto de gateways quanto de integracoes
   const mpGw = gateways?.find(g => g.provedor === 'mercadopago' && g.is_ativo && g.api_key)
   const mpInt = integracoes?.find(i => i.provedor === 'mercadopago' && i.is_ativo && i.credenciais?.api_key)
   const mpAccessToken = (mpGw?.api_key || mpInt?.credenciais?.api_key || '').trim()
-
-  const infGw = gateways?.find(g => g.provedor === 'infinitepay')
-  const infInt = integracoes?.find(i => i.provedor === 'infinitepay')
-  const infAtivo = infGw?.is_ativo || infInt?.is_ativo || false
-  const infApiKey = (infGw?.api_key || infInt?.credenciais?.api_key || infGw?.client_secret || infInt?.credenciais?.secret_key || '').trim()
-  const infChavePix = (
-    infGw?.wallet_id || 
-    infInt?.credenciais?.wallet_id || 
-    infInt?.credenciais?.chave_pix || 
-    infInt?.credenciais?.infinite_tag || 
-    ''
-  ).trim()
 
   const cleanDoc = limparDocumento(cliente?.cnpj || '')
   const payerEmail = cliente?.email_fiscal || cliente?.login_email || 'financeiro@hubparatech.com.br'
@@ -265,30 +262,59 @@ export async function obterOuGerarPixFatura(
     }
   }
 
-  // 6. Integração: INFINITEPAY / CHAVE PIX OFICIAL (com BR Code padrão Bacen EMV e CRC16)
-  if (infChavePix) {
-    const txid = `FAT${fatura.id.replace(/-/g, '').substring(0, 15).toUpperCase()}`
-    const qrCodeOficial = gerarPixOficialBacen({
-      chavePix: infChavePix,
-      beneficiarioNome: 'PARATECH SISTEMAS',
-      beneficiarioCidade: 'FOZ DO IGUACU',
-      valor: valorCobrar,
-      txid
-    })
+  // 6. Integração: INFINITEPAY (Checkout Link Oficial + Chave Pix Oficial Bacen se configurada)
+  if (infCfg.is_ativo) {
+    let checkoutUrl: string | null = fatura.payment_url || null
+    let checkoutSlug: string | null = fatura.infinitepay_slug || null
 
-    await supabase
-      .from('faturas')
-      .update({
-        qr_code_payload: qrCodeOficial,
-        provedor_pagamento: 'infinitepay'
+    // Se a InfiniteTag / Handle estiver configurada, gera o Link Oficial de Checkout InfinitePay
+    if (infCfg.handle && (!checkoutUrl || options?.forcarRegeneracao || encargos.emAtraso)) {
+      const linkRes = await createInfinitePayLink({
+        amount: valorCobrar,
+        description: `Mensalidade ${fatura.competencia} - ${payerName}`,
+        customerName: payerName,
+        customerEmail: payerEmail,
+        customerPhone: cliente?.whatsapp || '',
+        invoiceId: fatura.id
       })
-      .eq('id', fatura.id)
 
-    return {
-      qr_code_payload: qrCodeOficial,
-      valor: valorCobrar,
-      provedor: 'infinitepay',
-      modo_simulacao: false
+      if (linkRes.success && linkRes.payment_url) {
+        checkoutUrl = linkRes.payment_url
+        checkoutSlug = linkRes.slug || null
+      }
+    }
+
+    // Gera BR Code EMV apenas se houver uma Chave Pix válida no padrão Bacen
+    let qrCodeOficial = ''
+    if (isChavePixValidaBacen(infCfg.chavePix)) {
+      const txid = `FAT${fatura.id.replace(/-/g, '').substring(0, 15).toUpperCase()}`
+      qrCodeOficial = gerarPixOficialBacen({
+        chavePix: infCfg.chavePix,
+        beneficiarioNome: 'PARATECH SISTEMAS',
+        beneficiarioCidade: 'PARA DE MINAS',
+        valor: valorCobrar,
+        txid
+      })
+    }
+
+    if (checkoutUrl || qrCodeOficial) {
+      await supabase
+        .from('faturas')
+        .update({
+          qr_code_payload: qrCodeOficial || null,
+          payment_url: checkoutUrl || null,
+          infinitepay_slug: checkoutSlug || null,
+          provedor_pagamento: 'infinitepay'
+        })
+        .eq('id', fatura.id)
+
+      return {
+        qr_code_payload: qrCodeOficial,
+        payment_url: checkoutUrl,
+        valor: valorCobrar,
+        provedor: 'infinitepay',
+        modo_simulacao: false
+      }
     }
   }
 
@@ -304,9 +330,10 @@ export async function obterOuGerarPixFatura(
 
   return {
     qr_code_payload: mockPayload,
+    payment_url: null,
     valor: valorCobrar,
     provedor: 'mock',
     modo_simulacao: true,
-    mensagem: 'Chave Pix não configurada no Hub Paratech. Acesse Configurações > Integrações no Hub e informe sua Chave Pix ou credenciais da InfinitePay.'
+    mensagem: 'InfiniteTag ou Chave Pix não configurada corretamente no Hub Paratech. Acesse Integrações > Gateways para configurar.'
   }
 }

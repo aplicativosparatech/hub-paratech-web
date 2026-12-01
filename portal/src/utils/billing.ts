@@ -348,9 +348,10 @@ export async function gerarFaturasMensalistas(options: GerarFaturasOptions = {})
       }
 
       try {
-        // Assegura QR Code Pix
+        // Assegura Link InfinitePay e/ou QR Code Pix
         const pixResult = await obterOuGerarPixFatura(item.faturaId)
         const pixPayload = pixResult.qr_code_payload
+        const paymentUrl = pixResult.payment_url
 
         // Nome de saudação
         const nomeCumprimento = clienteObj.nome_contato?.trim() || clienteObj.nome_fantasia?.trim() || clienteObj.razao_social?.trim() || 'Cliente'
@@ -363,7 +364,7 @@ export async function gerarFaturasMensalistas(options: GerarFaturasOptions = {})
 
         const linkFatura = `${baseUrl}/fatura/${item.faturaId}`
 
-        const mensagem = [
+        const partesMensagem = [
           `Olá, ${nomeCumprimento}! 👋`,
           ``,
           `Passando para enviar a fatura da mensalidade do seu *Sistema de Gerenciamento Comercial e Fiscal [${nomeSistema}]*, referente ao mês anterior (${mesAnteriorNome}).`,
@@ -372,18 +373,39 @@ export async function gerarFaturasMensalistas(options: GerarFaturasOptions = {})
           `• *Competência:* ${competencia} (Serviços de ${mesAnteriorNome})`,
           `• *Valor:* R$ ${valorFormatado}`,
           `• *Vencimento:* ${vencimentoFormatado}`,
-          ``,
-          `🔗 *Acesse sua fatura online:*`,
+          ``
+        ]
+
+        if (paymentUrl) {
+          partesMensagem.push(
+            `💳 *Pagar Agora Online via InfinitePay (Pix / Cartão):*`,
+            `${paymentUrl}`,
+            ``
+          )
+        }
+
+        partesMensagem.push(
+          `🔗 *Visualizar Fatura Completa no Portal:*`,
           `${linkFatura}`,
-          ``,
-          `🔑 *Código Pix Copia e Cola:*`,
-          `\`\`\`${pixPayload}\`\`\``,
-          ``,
+          ``
+        )
+
+        if (pixPayload) {
+          partesMensagem.push(
+            `🔑 *Código Pix Copia e Cola:*`,
+            `\`\`\`${pixPayload}\`\`\``,
+            ``
+          )
+        }
+
+        partesMensagem.push(
           `_Após o pagamento via Pix, a confirmação e liberação do seu sistema ocorrem de forma 100% automática em segundos._`,
           ``,
           `Ficamos à disposição para qualquer dúvida ou suporte!`,
           `*Paratech Soluções em Software*`
-        ].join('\n')
+        )
+
+        const mensagem = partesMensagem.join('\n')
 
         // Dispara para cada um dos números de WhatsApp cadastrados no cliente
         let algumDisparado = false
