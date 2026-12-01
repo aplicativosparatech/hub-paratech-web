@@ -34,6 +34,8 @@ export async function GET(request: Request) {
         dia_mes: data.credenciais?.dia_mes || '5',
         whatsapp: data.credenciais?.whatsapp || '',
         email: data.credenciais?.email || '',
+        disparar_whatsapp_ao_gerar: Boolean(data.credenciais?.disparar_whatsapp_ao_gerar),
+        disparar_email_ao_gerar: Boolean(data.credenciais?.disparar_email_ao_gerar),
         relatorios: data.credenciais?.relatorios || {}
       }
     })
@@ -46,7 +48,16 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json()
-    const { cliente_id, is_ativo, dia_mes, whatsapp, email, relatorios } = body
+    const {
+      cliente_id,
+      is_ativo,
+      dia_mes,
+      whatsapp,
+      email,
+      disparar_whatsapp_ao_gerar,
+      disparar_email_ao_gerar,
+      relatorios
+    } = body
 
     if (!cliente_id) {
       return NextResponse.json({ error: 'cliente_id é obrigatório.' }, { status: 400 })
@@ -70,7 +81,9 @@ export async function POST(request: Request) {
         cliente_id,
         dia_mes: String(dia_mes || '5'),
         whatsapp: String(whatsapp || '').replace(/\D/g, ''),
-        email: String(email || '').trim(),
+        email: String(email || '').trim().toLowerCase(),
+        disparar_whatsapp_ao_gerar: Boolean(disparar_whatsapp_ao_gerar),
+        disparar_email_ao_gerar: Boolean(disparar_email_ao_gerar),
         relatorios: relatorios || {},
         updated_at: new Date().toISOString()
       },

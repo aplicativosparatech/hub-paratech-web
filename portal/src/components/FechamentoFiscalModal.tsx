@@ -55,14 +55,12 @@ export default function FechamentoFiscalModal({
   // Estados de Envio WhatsApp (Função 1 e 2)
   const [enviandoWhatsapp, setEnviandoWhatsapp] = useState(false)
   const [whatsappStatus, setWhatsappStatus] = useState<{ tipo: 'sucesso' | 'erro' | 'info'; texto: string } | null>(null)
-  const [dispararWhatsappAoGerar, setDispararWhatsappAoGerar] = useState(false)
   const [dadosResumoEnvio, setDadosResumoEnvio] = useState<any>(null)
   const [dadosEmpresaEnvio, setDadosEmpresaEnvio] = useState<any>(null)
 
   // Estados de Envio E-mail via Resend
   const [enviandoEmail, setEnviandoEmail] = useState(false)
   const [emailStatus, setEmailStatus] = useState<{ tipo: 'sucesso' | 'erro' | 'info'; texto: string } | null>(null)
-  const [dispararEmailAoGerar, setDispararEmailAoGerar] = useState(false)
 
   // Estados de Processamento e Progresso Real
   const [processando, setProcessando] = useState(false)
@@ -96,39 +94,56 @@ export default function FechamentoFiscalModal({
   } | null>(null)
 
   const timerRef = useRef<NodeJS.Timeout | null>(null)
+  const storageKeyCliente = clienteId ? `${STORAGE_KEY}_${clienteId}` : STORAGE_KEY
 
   // Carrega preferências e executa diagnóstico inteligente da competência
   useEffect(() => {
     let isMounted = true
 
     async function carregarEavaliarCompetencia() {
-      // 1. Tenta carregar do localStorage imediatamente para resposta instantânea
+      // Começa do padrão limpo ao trocar de empresa para não vazar dados de outro cliente
+      let prefsBase: FechamentoPreferencias = { ...PREFERENCIAS_FECHAMENTO_PADRAO }
+      let temConfigSalva = false
+
+      // 1. Tenta carregar do localStorage específico deste cliente para resposta instantânea
       if (typeof window !== 'undefined') {
-        const saved = localStorage.getItem(STORAGE_KEY)
+        const saved = localStorage.getItem(storageKeyCliente) || localStorage.getItem(STORAGE_KEY)
         if (saved) {
           try {
             const parsed = JSON.parse(saved)
-            if (isMounted) setPrefs(prev => ({ ...prev, ...parsed }))
+            prefsBase = { ...prefsBase, ...parsed }
+            if (isMounted) setPrefs(prefsBase)
           } catch (e) {
             console.warn('Erro ao restaurar preferências locais:', e)
           }
+        } else if (isMounted) {
+          setPrefs(prefsBase)
         }
       }
 
-      // 2. Se tiver clienteId, consulta as configurações salvas no banco
+      // 2. Se tiver clienteId, consulta as configurações oficiais salvas no banco (Prioridade Máxima)
       if (clienteId) {
         try {
           const res = await fetch(`/api/fechamento-fiscal/configuracao?cliente_id=${clienteId}`)
           if (res.ok) {
             const data = await res.json()
             if (data?.config && isMounted) {
-              setPrefs(prev => ({
-                ...prev,
+              temConfigSalva = true
+              const rel = data.config.relatorios || {}
+              const novoEstado: FechamentoPreferencias = {
+                ...prefsBase,
+                ...rel,
                 envioAutomaticoAtivo: Boolean(data.config.is_ativo),
-                envioDiaMes: data.config.dia_mes || prev.envioDiaMes || 5,
-                envioWhatsapp: data.config.whatsapp || prev.envioWhatsapp || '',
-                envioEmail: data.config.email || prev.envioEmail || ''
-              }))
+                envioDiaMes: data.config.dia_mes || prefsBase.envioDiaMes || 5,
+                envioWhatsapp: data.config.whatsapp ?? '',
+                envioEmail: data.config.email ?? '',
+                dispararWhatsappAoGerar: Boolean(data.config.disparar_whatsapp_ao_gerar),
+                dispararEmailAoGerar: Boolean(data.config.disparar_email_ao_gerar)
+              }
+              setPrefs(novoEstado)
+              if (typeof window !== 'undefined') {
+                localStorage.setItem(storageKeyCliente, JSON.stringify(novoEstado))
+              }
             }
           }
         } catch (err) {
@@ -146,8 +161,8 @@ export default function FechamentoFiscalModal({
             if (dataDiag?.totais && isMounted) {
               setDiagnostico(dataDiag.totais)
 
-              // Marca automaticamente APENAS os relatórios que de fato possuem documentos no mês
-              if (dataDiag.totais.sugestoes) {
+              // Marca automaticamente os relatórios que têm movimento no mês apenas se NÃO houver padrão salvo manualmente
+              if (dataDiag.totais.sugestoes && !temConfigSalva) {
                 setPrefs(prev => ({
                   ...prev,
                   relNfeEntrada: Boolean(dataDiag.totais.sugestoes.relNfeEntrada),
@@ -175,7 +190,7 @@ export default function FechamentoFiscalModal({
     }
 
     return () => { isMounted = false }
-  }, [clienteId, mesCompetencia, isOpen])
+  }, [clienteId, mesCompetencia, isOpen, storageKeyCliente])
 
   // Limpa timer ao desmontar
   useEffect(() => {
@@ -188,11 +203,14 @@ export default function FechamentoFiscalModal({
 
   // Salva escolhas permanentemente no localStorage e no Supabase (Backend)
   const handleSalvarParaSempre = async () => {
+    setErroModal(null)
     try {
-      // 1. Grava no localStorage para uso local
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs))
+      // 1. Grava no localStorage específico deste cliente
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(storageKeyCliente, JSON.stringify(prefs))
+      }
 
-      // 2. Grava no banco de dados para habilitar/desabilitar a rotina automática (Função 2)
+      // 2. Grava no banco de dados para persistir tudo (agendamento, contatos, disparo imediato e relatórios)
       if (clienteId) {
         const res = await fetch('/api/fechamento-fiscal/configuracao', {
           method: 'POST',
@@ -203,6 +221,8 @@ export default function FechamentoFiscalModal({
             dia_mes: prefs.envioDiaMes || 5,
             whatsapp: prefs.envioWhatsapp || '',
             email: prefs.envioEmail || '',
+            disparar_whatsapp_ao_gerar: Boolean(prefs.dispararWhatsappAoGerar),
+            disparar_email_ao_gerar: Boolean(prefs.dispararEmailAoGerar),
             relatorios: {
               relNfeEntrada: prefs.relNfeEntrada,
               relNfseEntrada: prefs.relNfseEntrada,
@@ -210,6 +230,13 @@ export default function FechamentoFiscalModal({
               relNfseSaida: prefs.relNfseSaida,
               relNfceSaida: prefs.relNfceSaida,
               relMonofasicos: prefs.relMonofasicos,
+              agrupamentoSaidas: prefs.agrupamentoSaidas,
+              relQuebraSequencia: prefs.relQuebraSequencia,
+              quebraModelos: prefs.quebraModelos,
+              agrupamentoQuebras: prefs.agrupamentoQuebras,
+              relNotasInutilizadas: prefs.relNotasInutilizadas,
+              inutilizadasModelos: prefs.inutilizadasModelos,
+              agrupamentoInutilizadas: prefs.agrupamentoInutilizadas,
               localRelatorios: prefs.localRelatorios,
               ordenacao: prefs.ordenacao,
               formatos: prefs.formatos,
@@ -220,20 +247,26 @@ export default function FechamentoFiscalModal({
         })
 
         if (!res.ok) {
-          const errData = await res.json()
-          console.warn('Erro ao salvar no banco:', errData.error)
+          const errData = await res.json().catch(() => ({}))
+          throw new Error(errData.error || 'Falha ao gravar configuração no banco de dados.')
         }
       }
 
-      const msg = prefs.envioAutomaticoAtivo
-        ? `Padrão Salvo! Agendamento ativado para todo dia ${prefs.envioDiaMes} via WhatsApp.`
-        : 'Padrão Salvo com Sucesso! (Agendamento Automático Desativado)'
-      
+      const canaisAtivos: string[] = []
+      if (prefs.dispararWhatsappAoGerar && prefs.envioWhatsapp) canaisAtivos.push('WhatsApp ao gerar')
+      if (prefs.dispararEmailAoGerar && prefs.envioEmail) canaisAtivos.push('E-mail ao gerar')
+      if (prefs.envioAutomaticoAtivo) canaisAtivos.push(`Agendado todo dia ${prefs.envioDiaMes}`)
+
+      const msg = canaisAtivos.length > 0
+        ? `Padrão Salvo! (${canaisAtivos.join(' • ')})`
+        : 'Padrão Salvo com Sucesso!'
+
       setMensagemSucesso(msg)
       setSalvoSucesso(true)
-      setTimeout(() => setSalvoSucesso(false), 4000)
-    } catch (e) {
+      setTimeout(() => setSalvoSucesso(false), 5000)
+    } catch (e: any) {
       console.error('Erro ao salvar escolhas:', e)
+      setErroModal(`Não foi possível salvar no servidor: ${e?.message || 'Erro desconhecido'}`)
     }
   }
 
@@ -723,14 +756,28 @@ export default function FechamentoFiscalModal({
       setEtapaTexto('Concluído com Sucesso! Pacote ZIP transferido.')
       setConcluido(true)
 
-      // Se o usuário marcou para disparar no WhatsApp ao gerar ou se houver WhatsApp e opção ativa
-      if (dispararWhatsappAoGerar && (prefs.envioWhatsapp || '').replace(/\D/g, '')) {
-        handleEnviarWhatsapp(resumoParaWhatsApp, empresa)
+      // Disparo imediato via WhatsApp ao gerar este fechamento
+      if (prefs.dispararWhatsappAoGerar) {
+        if ((prefs.envioWhatsapp || '').replace(/\D/g, '')) {
+          await handleEnviarWhatsapp(resumoParaWhatsApp, empresa)
+        } else {
+          setWhatsappStatus({
+            tipo: 'erro',
+            texto: 'Disparo de WhatsApp marcado, mas nenhum número foi informado no campo WhatsApp.'
+          })
+        }
       }
 
-      // Se o usuário marcou para disparar por E-mail ao gerar
-      if (dispararEmailAoGerar && (prefs.envioEmail || '').includes('@')) {
-        handleEnviarEmail(resumoParaWhatsApp, empresa)
+      // Disparo imediato via E-mail ao gerar este fechamento
+      if (prefs.dispararEmailAoGerar) {
+        if ((prefs.envioEmail || '').includes('@')) {
+          await handleEnviarEmail(resumoParaWhatsApp, empresa)
+        } else {
+          setEmailStatus({
+            tipo: 'erro',
+            texto: 'Disparo de E-mail marcado, mas nenhum endereço válido foi informado no campo E-mail de Destino.'
+          })
+        }
       }
 
     } catch (err: any) {
@@ -1866,8 +1913,8 @@ export default function FechamentoFiscalModal({
               <label className="flex items-center gap-2 cursor-pointer select-none">
                 <input
                   type="checkbox"
-                  checked={dispararWhatsappAoGerar}
-                  onChange={e => setDispararWhatsappAoGerar(e.target.checked)}
+                  checked={Boolean(prefs.dispararWhatsappAoGerar)}
+                  onChange={e => setPrefs(p => ({ ...p, dispararWhatsappAoGerar: e.target.checked }))}
                   className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
                 />
                 <span className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
@@ -1879,8 +1926,8 @@ export default function FechamentoFiscalModal({
               <label className="flex items-center gap-2 cursor-pointer select-none">
                 <input
                   type="checkbox"
-                  checked={dispararEmailAoGerar}
-                  onChange={e => setDispararEmailAoGerar(e.target.checked)}
+                  checked={Boolean(prefs.dispararEmailAoGerar)}
+                  onChange={e => setPrefs(p => ({ ...p, dispararEmailAoGerar: e.target.checked }))}
                   className="rounded text-indigo-600 focus:ring-indigo-500 w-4 h-4 cursor-pointer"
                 />
                 <span className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">

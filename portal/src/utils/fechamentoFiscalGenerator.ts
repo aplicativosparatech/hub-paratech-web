@@ -123,6 +123,10 @@ export interface FechamentoPreferencias {
   envioDiaMes: number | string
   envioWhatsapp: string
   envioEmail: string
+
+  // Preferências de disparo imediato ao gerar o fechamento
+  dispararWhatsappAoGerar?: boolean
+  dispararEmailAoGerar?: boolean
 }
 
 export const PREFERENCIAS_FECHAMENTO_PADRAO: FechamentoPreferencias = {
@@ -150,7 +154,9 @@ export const PREFERENCIAS_FECHAMENTO_PADRAO: FechamentoPreferencias = {
   envioAutomaticoAtivo: false,
   envioDiaMes: 5,
   envioWhatsapp: '',
-  envioEmail: ''
+  envioEmail: '',
+  dispararWhatsappAoGerar: false,
+  dispararEmailAoGerar: false
 }
 
 export const RODAPE_PARATECH_CSV =
