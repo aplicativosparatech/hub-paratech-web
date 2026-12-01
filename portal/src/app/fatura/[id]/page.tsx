@@ -130,8 +130,10 @@ export default function FaturaPublicaPage({ params }: { params: Promise<{ id: st
   }
 
   const isPago = fatura.status === 'pago' || fatura.status === 'paga'
-  const isVencida = !isPago && new Date(fatura.data_vencimento) < new Date()
-  const [anoV, mesV, diaV] = fatura.data_vencimento.split('-')
+  const hojeBrasiliaYmd = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })
+  const vencimentoYmd = String(fatura.data_vencimento || '').split('T')[0]
+  const isVencida = !isPago && Boolean(vencimentoYmd) && hojeBrasiliaYmd > vencimentoYmd
+  const [anoV, mesV, diaV] = vencimentoYmd.split('-')
   const vencimentoFormatado = `${diaV}/${mesV}/${anoV}`
 
   return (
