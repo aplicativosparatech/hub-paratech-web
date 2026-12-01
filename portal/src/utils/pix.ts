@@ -267,8 +267,8 @@ export async function obterOuGerarPixFatura(
     let checkoutUrl: string | null = fatura.payment_url || null
     let checkoutSlug: string | null = fatura.infinitepay_slug || null
 
-    // Se a InfiniteTag / Handle estiver configurada, gera o Link Oficial de Checkout InfinitePay
-    if (infCfg.handle && (!checkoutUrl || options?.forcarRegeneracao || encargos.emAtraso)) {
+    // Se API Key (inchk_...) ou InfiniteTag / Handle estiver configurada, gera o Link Oficial de Checkout InfinitePay
+    if ((infCfg.apiKey || infCfg.handle) && (!checkoutUrl || options?.forcarRegeneracao || encargos.emAtraso)) {
       const linkRes = await createInfinitePayLink({
         amount: valorCobrar,
         description: `Mensalidade ${fatura.competencia} - ${payerName}`,

@@ -319,6 +319,7 @@ export default function IntegracoesPage() {
   const handleTestarInfinitePay = async () => {
     const item = getIntegracao('infinitepay')
     const handle = item.credenciais?.handle || item.credenciais?.infinite_tag || ''
+    const apiKey = item.credenciais?.api_key || item.credenciais?.secret_key || ''
     const chavePix = item.credenciais?.chave_pix || item.credenciais?.wallet_id || ''
     setTestandoInfinitePay(true)
     setResultadoTesteInfinite(null)
@@ -327,7 +328,7 @@ export default function IntegracoesPage() {
       const res = await fetch('/api/gateways/testar-infinitepay', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ handle, chave_pix: chavePix, valor: 1.0 }),
+        body: JSON.stringify({ handle, api_key: apiKey, chave_pix: chavePix, valor: 1.0 }),
       })
       const data = await res.json()
       if (data.success && data.payment_url) {
@@ -726,13 +727,29 @@ export default function IntegracoesPage() {
               </div>
               <div className="space-y-4">
                 <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-xs text-blue-800 space-y-1">
-                  <p><span className="font-semibold">💡 Como funciona o Link de Pagamento InfinitePay:</span> A API pública de Checkout da InfinitePay gera o link oficial (Pix + Cartão) usando apenas sua <strong>InfiniteTag / Handle</strong> (ex: <code className="bg-white/80 px-1 rounded">paratech</code> ou <code className="bg-white/80 px-1 rounded">$paratech</code>).</p>
+                  <p><span className="font-semibold">💡 Checkout Integrado Atualizado (<code className="bg-white/80 px-1 rounded">api.checkout.infinitepay.io</code>):</span> Gera links oficiais (Pix + Cartão) usando sua <strong>API Key (<code className="bg-white/80 px-1 rounded">inchk_...</code>)</strong> no cabeçalho <code className="bg-white/80 px-1 rounded">X-Api-Key</code> e/ou sua <strong>InfiniteTag</strong>.</p>
                   <p>Para enviar também o <strong>Pix Copia &amp; Cola</strong> direto no WhatsApp e QR Code na fatura, informe uma <strong>Chave Pix BACEN</strong> válida (CNPJ, E-mail, Telefone ou Chave Aleatória EVP).</p>
                 </div>
 
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 mb-1">
-                    InfiniteTag / Handle da Conta (Obrigatório para Link InfinitePay)
+                    API Key / Token de API (<code className="text-xs font-mono">X-Api-Key</code> — Recomendado)
+                  </label>
+                  <input
+                    type="password"
+                    value={infinite.credenciais?.api_key || infinite.credenciais?.secret_key || ''}
+                    onChange={e => handleCredenciaisBatchChange('infinitepay', {
+                      api_key: e.target.value,
+                      secret_key: e.target.value,
+                    })}
+                    className="w-full bg-slate-50 border border-slate-200 px-4 py-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono text-sm"
+                    placeholder="inchk_... (Token do Checkout Integrado InfinitePay)"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1">
+                    InfiniteTag / Handle da Conta (Opcional se API Key preenchida)
                   </label>
                   <input
                     type="text"
@@ -742,10 +759,10 @@ export default function IntegracoesPage() {
                       infinite_tag: e.target.value,
                     })}
                     className="w-full bg-slate-50 border border-slate-200 px-4 py-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono text-sm"
-                    placeholder="Ex: $paratech ou paratech (sem espaços)"
+                    placeholder="Ex: $regisparatech ou regisparatech"
                   />
                   <p className="text-xs text-slate-500 mt-1">
-                    Encontre no App InfinitePay em <em>Início / Link de Pagamento / Sua InfiniteTag ($nome)</em>. <strong>Não</strong> use UUID de carteira neste campo.
+                    Encontre no App InfinitePay em <em>Link de Pagamento / Sua InfiniteTag ($nome)</em>. <strong>Não</strong> coloque UUID aqui.
                   </p>
                 </div>
 
@@ -766,20 +783,6 @@ export default function IntegracoesPage() {
                   <p className="text-xs text-slate-500 mt-1">
                     Se preenchida com uma chave Pix válida no Banco Central, gera o QR Code Pix além do link oficial da InfinitePay.
                   </p>
-                </div>
-
-                <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1">API Key / Token de API (Opcional)</label>
-                  <input
-                    type="password"
-                    value={infinite.credenciais?.api_key || infinite.credenciais?.secret_key || ''}
-                    onChange={e => handleCredenciaisBatchChange('infinitepay', {
-                      api_key: e.target.value,
-                      secret_key: e.target.value,
-                    })}
-                    className="w-full bg-slate-50 border border-slate-200 px-4 py-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    placeholder="inchk_... ou seu Token de API da InfinitePay"
-                  />
                 </div>
 
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">

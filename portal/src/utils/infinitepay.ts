@@ -95,6 +95,7 @@ interface CreatePaymentLinkParams {
   invoiceId: string
   baseUrl?: string
   handleOverride?: string
+  apiKeyOverride?: string
 }
 
 export async function createInfinitePayLink({
@@ -105,7 +106,8 @@ export async function createInfinitePayLink({
   customerPhone,
   invoiceId,
   baseUrl = 'https://hub.paratechsolucoes.com.br',
-  handleOverride
+  handleOverride,
+  apiKeyOverride
 }: CreatePaymentLinkParams): Promise<{
   success: boolean
   payment_url?: string
@@ -115,15 +117,16 @@ export async function createInfinitePayLink({
 }> {
   const cfg = await obterCredenciaisInfinitePay()
   const handle = normalizarHandleInfinitePay(handleOverride) || cfg.handle
+  const apiKey = String(apiKeyOverride ?? cfg.apiKey ?? '').trim()
 
-  if (!cfg.is_ativo && !handleOverride) {
+  if (!cfg.is_ativo && !handleOverride && !apiKeyOverride) {
     return { success: false, error: 'Gateway InfinitePay não está ativo no sistema.' }
   }
 
-  if (!handle) {
+  if (!handle && !apiKey) {
     return {
       success: false,
-      error: 'InfiniteTag (Handle) não configurada. Informe sua InfiniteTag (ex: sualoja ou $sualoja) no card da InfinitePay em Integrações.'
+      error: 'Informe sua API Key (inchk_...) ou InfiniteTag/Handle no card da InfinitePay em Integrações.'
     }
   }
 
@@ -131,7 +134,7 @@ export async function createInfinitePayLink({
   const cleanSiteUrl = baseUrl.replace(/\/+$/, '')
 
   const payload: Record<string, any> = {
-    handle,
+    ...(handle ? { handle } : {}),
     items: [
       {
         quantity: 1,
@@ -160,64 +163,55 @@ export async function createInfinitePayLink({
     }
   }
 
-  const endpoints = [
-    'https://api.infinitepay.io/invoices/public/checkout/links',
-    'https://api.checkout.infinitepay.io/links'
-  ]
+  // URL oficial atualizada do Checkout Integrado da InfinitePay (substitui api.infinitepay.io/invoices/public/checkout/*)
+  const checkoutUrl = 'https://api.checkout.infinitepay.io/links'
 
-  let ultimoErro = 'Erro ao comunicar com a InfinitePay.'
-
-  for (const url of endpoints) {
-    try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      }
-      if (cfg.apiKey) {
-        headers['Authorization'] = `Bearer ${cfg.apiKey}`
-      }
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload)
-      })
-
-      const textResp = await response.text()
-      let data: any = null
-      try {
-        data = JSON.parse(textResp)
-      } catch {
-        data = { raw: textResp }
-      }
-
-      if (response.ok && (data?.url || data?.checkout_url || data?.link)) {
-        const paymentUrl = data.url || data.checkout_url || data.link
-        let slug = data.slug || ''
-        if (!slug && typeof paymentUrl === 'string') {
-          const matchSlug = paymentUrl.match(/\/([a-zA-Z0-9_-]+)(?:\?|$)/)
-          if (matchSlug) slug = matchSlug[1]
-        }
-
-        return {
-          success: true,
-          payment_url: paymentUrl,
-          slug,
-          raw: data
-        }
-      }
-
-      ultimoErro = data?.message || data?.error || `HTTP ${response.status}: ${textResp.slice(0, 200)}`
-      console.warn(`[InfinitePay Checkout] Falha em ${url}:`, ultimoErro)
-    } catch (err: any) {
-      ultimoErro = err?.message || String(err)
-      console.warn(`[InfinitePay Checkout] Exceção em ${url}:`, ultimoErro)
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json'
     }
-  }
+    if (apiKey) {
+      headers['X-Api-Key'] = apiKey
+    }
 
-  return {
-    success: false,
-    error: ultimoErro
+    const response = await fetch(checkoutUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload)
+    })
+
+    const textResp = await response.text()
+    let data: any = null
+    try {
+      data = JSON.parse(textResp)
+    } catch {
+      data = { raw: textResp }
+    }
+
+    if (response.ok && (data?.url || data?.checkout_url || data?.link)) {
+      const paymentUrl = data.url || data.checkout_url || data.link
+      let slug = data.slug || ''
+      if (!slug && typeof paymentUrl === 'string') {
+        const matchSlug = paymentUrl.match(/\/([a-zA-Z0-9_-]+)(?:\?|$)/)
+        if (matchSlug) slug = matchSlug[1]
+      }
+
+      return {
+        success: true,
+        payment_url: paymentUrl,
+        slug,
+        raw: data
+      }
+    }
+
+    const errMsg = data?.message || data?.error || `HTTP ${response.status}: ${textResp.slice(0, 200)}`
+    console.warn(`[InfinitePay Checkout] Falha em ${checkoutUrl}:`, errMsg)
+    return { success: false, error: errMsg, raw: data }
+  } catch (err: any) {
+    const errMsg = err?.message || String(err)
+    console.warn(`[InfinitePay Checkout] Exceção em ${checkoutUrl}:`, errMsg)
+    return { success: false, error: errMsg }
   }
 }
 
@@ -237,19 +231,24 @@ export async function verificarPagamentoInfinitePay(params: {
   const cfg = await obterCredenciaisInfinitePay()
   const handle = normalizarHandleInfinitePay(params.handle) || cfg.handle
 
-  if (!handle || !params.orderNsu || !params.transactionNsu || !params.slug) {
+  if ((!handle && !cfg.apiKey) || !params.orderNsu || !params.transactionNsu || !params.slug) {
     return { success: false, paid: false }
   }
 
   try {
-    const res = await fetch('https://api.infinitepay.io/invoices/public/checkout/payment_check', {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json'
+    }
+    if (cfg.apiKey) {
+      headers['X-Api-Key'] = cfg.apiKey
+    }
+
+    const res = await fetch('https://api.checkout.infinitepay.io/payment_check', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      },
+      headers,
       body: JSON.stringify({
-        handle,
+        ...(handle ? { handle } : {}),
         order_nsu: params.orderNsu,
         transaction_nsu: params.transactionNsu,
         slug: params.slug

@@ -83,7 +83,12 @@ export default function GatewaysPage() {
       const res = await fetch('/api/gateways/testar-infinitepay', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ handle: inf.handle, chave_pix: inf.wallet_id, valor: 1.0 }),
+        body: JSON.stringify({
+          handle: inf.handle,
+          api_key: inf.api_key || inf.client_secret,
+          chave_pix: inf.wallet_id,
+          valor: 1.0
+        }),
       })
       const data = await res.json()
       if (data.success) {
@@ -122,12 +127,19 @@ export default function GatewaysPage() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="md:col-span-2 bg-blue-50 border border-blue-200 rounded-lg p-3 text-xs text-blue-800">
-              <span className="font-semibold">💡 Checkout InfinitePay:</span> Informe sua <strong>InfiniteTag / Handle</strong> (ex: <code className="bg-white/80 px-1 rounded">paratech</code> ou <code className="bg-white/80 px-1 rounded">$paratech</code>) para gerar links oficiais de pagamento (Pix + Cartão) e opcionalmente sua Chave Pix BACEN para gerar QR Code direto.
+              <span className="font-semibold">💡 Checkout InfinitePay (<code className="bg-white/80 px-1 rounded">api.checkout.infinitepay.io</code>):</span> Informe sua <strong>API Key (<code className="bg-white/80 px-1 rounded">inchk_...</code>)</strong> e/ou <strong>InfiniteTag / Handle</strong> para gerar links oficiais de pagamento (Pix + Cartão) e opcionalmente sua Chave Pix BACEN para gerar QR Code direto.
             </div>
             <div className="md:col-span-2">
-              <label className="block text-sm font-medium text-slate-700 mb-1">InfiniteTag / Handle da Conta (Obrigatório para Link Checkout)</label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">API Key / Token de API (<code className="text-xs font-mono">X-Api-Key</code> — Recomendado)</label>
+              <input type="password" className="w-full px-4 py-2 rounded-lg border border-slate-200 font-mono text-sm"
+                placeholder="inchk_... ou seu Token de API da InfinitePay"
+                value={inf.api_key || inf.client_secret || ''}
+                onChange={e => setInf({ ...inf, api_key: e.target.value, client_secret: e.target.value })} />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-sm font-medium text-slate-700 mb-1">InfiniteTag / Handle da Conta (Opcional se API Key preenchida)</label>
               <input type="text" className="w-full px-4 py-2 rounded-lg border border-slate-200 font-mono text-sm"
-                placeholder="Ex: $paratech ou paratech"
+                placeholder="Ex: $regisparatech ou regisparatech"
                 value={inf.handle || ''}
                 onChange={e => setInf({ ...inf, handle: e.target.value })} />
               <p className="text-xs text-slate-500 mt-1">Não use UUID de carteira neste campo; use a InfiniteTag da sua conta InfinitePay.</p>
@@ -137,13 +149,6 @@ export default function GatewaysPage() {
               <input type="text" className="w-full px-4 py-2 rounded-lg border border-slate-200 font-mono text-sm"
                 placeholder="Ex: CNPJ, e-mail, +5537999999999 ou chave aleatória EVP"
                 value={inf.wallet_id || ''} onChange={e => setInf({ ...inf, wallet_id: e.target.value })} />
-            </div>
-            <div className="md:col-span-2">
-              <label className="block text-sm font-medium text-slate-700 mb-1">API Key / Token de API (Opcional)</label>
-              <input type="password" className="w-full px-4 py-2 rounded-lg border border-slate-200"
-                placeholder="inchk_... ou seu Token de API da InfinitePay"
-                value={inf.api_key || inf.client_secret || ''}
-                onChange={e => setInf({ ...inf, api_key: e.target.value, client_secret: e.target.value })} />
             </div>
             {testeInfRes && (
               <div className={`md:col-span-2 rounded-lg p-3 text-xs border ${testeInfRes.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-800'}`}>
