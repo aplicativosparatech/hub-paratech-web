@@ -262,7 +262,7 @@ export async function obterOuGerarPixFatura(
     }
   }
 
-  // 6. Integração: INFINITEPAY (Checkout Link Oficial + Chave Pix Oficial Bacen se configurada)
+  // 6. Integração: INFINITEPAY (Opção 1: Checkout Oficial InfinitePay com Webhook Automático)
   if (infCfg.is_ativo) {
     let checkoutUrl: string | null = fatura.payment_url || null
     let checkoutSlug: string | null = fatura.infinitepay_slug || null
@@ -284,9 +284,9 @@ export async function obterOuGerarPixFatura(
       }
     }
 
-    // Gera BR Code EMV apenas se houver uma Chave Pix válida no padrão Bacen
+    // Só gera BR Code estático offline caso NÃO exista checkoutUrl da InfinitePay (evita pagamento fora do webhook)
     let qrCodeOficial = ''
-    if (isChavePixValidaBacen(infCfg.chavePix)) {
+    if (!checkoutUrl && isChavePixValidaBacen(infCfg.chavePix)) {
       const txid = `FAT${fatura.id.replace(/-/g, '').substring(0, 15).toUpperCase()}`
       qrCodeOficial = gerarPixOficialBacen({
         chavePix: infCfg.chavePix,
@@ -301,7 +301,7 @@ export async function obterOuGerarPixFatura(
       await supabase
         .from('faturas')
         .update({
-          qr_code_payload: qrCodeOficial || null,
+          qr_code_payload: checkoutUrl ? null : (qrCodeOficial || null),
           payment_url: checkoutUrl || null,
           infinitepay_slug: checkoutSlug || null,
           provedor_pagamento: 'infinitepay'
@@ -309,7 +309,7 @@ export async function obterOuGerarPixFatura(
         .eq('id', fatura.id)
 
       return {
-        qr_code_payload: qrCodeOficial,
+        qr_code_payload: checkoutUrl ? '' : qrCodeOficial,
         payment_url: checkoutUrl,
         valor: valorCobrar,
         provedor: 'infinitepay',

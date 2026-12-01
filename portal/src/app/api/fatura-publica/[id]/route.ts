@@ -85,18 +85,21 @@ export async function GET(
       }
     }
 
-    // Se estiver pendente e sem Pix ou sem Link Checkout, gera automaticamente
+    // Se estiver pendente e sem Link Checkout (ou sem Pix quando outro gateway), gera automaticamente
     let qrCodePayload = fatura.qr_code_payload
     let paymentUrl = fatura.payment_url
-    if (statusAtual === 'pendente' && (!qrCodePayload || !paymentUrl)) {
+    if (statusAtual === 'pendente' && !paymentUrl && !qrCodePayload) {
       try {
         const pixRes = await obterOuGerarPixFatura(id)
-        if (pixRes.qr_code_payload) qrCodePayload = pixRes.qr_code_payload
         if (pixRes.payment_url) paymentUrl = pixRes.payment_url
+        if (pixRes.qr_code_payload) qrCodePayload = pixRes.qr_code_payload
       } catch (errPix) {
         console.error('Falha ao gerar Pix/Link para fatura pública:', errPix)
       }
     }
+
+    // Opção 1: Quando houver link oficial InfinitePay (payment_url), não expõe QR Code estático sem webhook
+    const qrPayloadFinal = paymentUrl ? null : qrCodePayload
 
     const { mesAnteriorNome } = calcularCompetenciaEMesAnterior(new Date(), fatura.competencia)
 
@@ -112,7 +115,7 @@ export async function GET(
         valor_multa: Number(fatura.valor_multa || 0),
         valor_juros: Number(fatura.valor_juros || 0),
         status: statusAtual,
-        qr_code_payload: qrCodePayload,
+        qr_code_payload: qrPayloadFinal,
         payment_url: paymentUrl,
         pago_em: pagoEmAtual,
         created_at: fatura.created_at

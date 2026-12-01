@@ -96,7 +96,7 @@ export async function GET(request: Request) {
     const { data: faturas, error: faturaError } = await supabase
       .from('faturas')
       .select(`
-        id, valor, valor_original, data_vencimento, status, qr_code_payload, competencia,
+        id, valor, valor_original, data_vencimento, status, qr_code_payload, payment_url, competencia,
         ultimo_disparo_inativo_slot, ultimo_disparo_inativo_em,
         clientes ( 
           id, razao_social, nome_fantasia, nome_contato, whatsapp, whatsapp_cobranca,
@@ -143,15 +143,16 @@ export async function GET(request: Request) {
           continue
         }
 
-        // Garante Pix Bacen
+        // Garante Link InfinitePay ou Pix Dinâmico oficial
         let pixPayload = fatura.qr_code_payload
-        if (!pixPayload || pixPayload.includes('mock-hubparatech')) {
+        let paymentUrl = (fatura as any).payment_url || null
+        if (!paymentUrl && (!pixPayload || pixPayload.includes('mock-hubparatech'))) {
           try {
             const pixRes = await obterOuGerarPixFatura(fatura.id)
-            if (pixRes.qr_code_payload) {
-              pixPayload = pixRes.qr_code_payload
-              fatura.qr_code_payload = pixPayload
-            }
+            pixPayload = pixRes.qr_code_payload || ''
+            paymentUrl = pixRes.payment_url || null
+            fatura.qr_code_payload = pixPayload
+            ;(fatura as any).payment_url = paymentUrl
           } catch (errPix) {
             console.warn('Erro ao atualizar pix no cron para cliente inativo:', errPix)
           }
@@ -172,7 +173,7 @@ export async function GET(request: Request) {
 
         const msgObj = gerarMensagemCobranca('desativado_pendente', {
           cliente,
-          fatura: { ...fatura, qr_code_payload: pixPayload },
+          fatura: { ...fatura, qr_code_payload: paymentUrl ? '' : pixPayload, payment_url: paymentUrl },
           encargos
         })
 
@@ -281,15 +282,16 @@ export async function GET(request: Request) {
       }
 
       if (situacao) {
-        // Garante Pix oficial Bacen se necessário
+        // Garante Link InfinitePay ou Pix oficial
         let pixPayload = fatura.qr_code_payload
-        if (!pixPayload || pixPayload.includes('mock-hubparatech')) {
+        let paymentUrl = (fatura as any).payment_url || null
+        if (!paymentUrl && (!pixPayload || pixPayload.includes('mock-hubparatech'))) {
           try {
             const pixRes = await obterOuGerarPixFatura(fatura.id)
-            if (pixRes.qr_code_payload) {
-              pixPayload = pixRes.qr_code_payload
-              fatura.qr_code_payload = pixPayload
-            }
+            pixPayload = pixRes.qr_code_payload || ''
+            paymentUrl = pixRes.payment_url || null
+            fatura.qr_code_payload = pixPayload
+            ;(fatura as any).payment_url = paymentUrl
           } catch (errPix) {
             console.warn('Erro ao atualizar pix no cron:', errPix)
           }
@@ -297,7 +299,7 @@ export async function GET(request: Request) {
 
         const msgObj = gerarMensagemCobranca(situacao, {
           cliente,
-          fatura: { ...fatura, qr_code_payload: pixPayload },
+          fatura: { ...fatura, qr_code_payload: paymentUrl ? '' : pixPayload, payment_url: paymentUrl },
           encargos,
           diasParaBloqueio,
           diasCarenciaEfetivos,

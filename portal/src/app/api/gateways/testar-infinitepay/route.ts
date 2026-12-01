@@ -7,6 +7,7 @@ import {
   obterCredenciaisInfinitePay,
 } from '@/utils/infinitepay'
 import { obterAdminWhatsAppNumber } from '@/utils/paymentConfirmation'
+import { sendWhatsAppMessage } from '@/utils/whatsapp'
 
 export async function POST(request: Request) {
   try {
@@ -68,6 +69,10 @@ export async function POST(request: Request) {
     const handleDetectado = handleNormalizado || matchHandle?.[1] || ''
 
     // Opcionalmente registra fatura TESTE-CHECKOUT no banco para receber o webhook REAL da InfinitePay
+    let whatsappCobrancaEnviado = false
+    let whatsappDestinoUsado: string | null = null
+    let whatsappErro: string | null = null
+
     if (registrarFaturaTeste) {
       let whatsappTeste = String(body.whatsapp_teste || '').replace(/\D/g, '')
       if (!whatsappTeste) {
@@ -77,7 +82,14 @@ export async function POST(request: Request) {
       if ((whatsappTeste.length === 10 || whatsappTeste.length === 11) && !whatsappTeste.startsWith('55')) {
         whatsappTeste = `55${whatsappTeste}`
       }
+      whatsappDestinoUsado = whatsappTeste || null
+
       const hojeSp = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })
+      const [anoH, mesH, diaH] = hojeSp.split('-')
+      const vencBr = `${diaH}/${mesH}/${anoH}`
+      const valorBr = valor.toFixed(2).replace('.', ',')
+      const faturaUrlPublica = `https://hub.paratechsolucoes.com.br/fatura/${faturaId}`
+
       const { error: insErr } = await supabase.from('faturas').insert({
         id: faturaId,
         cliente_id: null,
@@ -99,6 +111,45 @@ export async function POST(request: Request) {
           { status: 500 }
         )
       }
+
+      // Dispara a mensagem inicial de cobrança igual à enviada ao cliente real (Opção 1)
+      if (body.enviar_whatsapp_cobranca && whatsappTeste) {
+        try {
+          const msgTesteCobranca = [
+            `Olá, *Cliente Teste*! 👋`,
+            ``,
+            `Este é um *teste real do fluxo de cobrança* do Hub Paratech (Opção 1 • InfinitePay Checkout).`,
+            ``,
+            `📄 *Detalhes da Fatura Teste:*`,
+            `• *Competência:* TESTE-CHECKOUT`,
+            `• *Valor:* R$ ${valorBr}`,
+            `• *Vencimento:* ${vencBr}`,
+            ``,
+            `💳 *Pagar Agora Online via InfinitePay (Pix / Cartão):*`,
+            `${res.payment_url}`,
+            ``,
+            `🔗 *Visualizar Fatura Completa no Portal:*`,
+            `${faturaUrlPublica}`,
+            ``,
+            `_Ao pagar pelo link da InfinitePay, o sistema confirma automaticamente em segundos e envia seu comprovante com nossa logo!_`,
+            `*Paratech Soluções & Sistemas*`,
+          ].join('\n')
+
+          await sendWhatsAppMessage({
+            to: whatsappTeste,
+            message: msgTesteCobranca,
+            remetente: 'Teste Fluxo InfinitePay',
+            destinatarioTipo: 'cliente',
+            destinatarioNome: 'Cliente Teste InfinitePay',
+            motivo: 'Teste Fluxo Opção 1 (Envio de Fatura)',
+            modelo: 'Teste Fatura InfinitePay',
+            faturaId,
+          })
+          whatsappCobrancaEnviado = true
+        } catch (errWpp: any) {
+          whatsappErro = errWpp?.message || 'Falha ao enviar WhatsApp de cobrança teste'
+        }
+      }
     }
 
     return NextResponse.json({
@@ -108,9 +159,12 @@ export async function POST(request: Request) {
       handle_usado: handleDetectado,
       payment_url: res.payment_url,
       slug: res.slug,
+      whatsapp_teste: whatsappDestinoUsado,
+      whatsapp_cobranca_enviado: whatsappCobrancaEnviado,
+      whatsapp_erro: whatsappErro,
       aviso_chave_pix: avisoChavePix,
       message: registrarFaturaTeste
-        ? `Link Checkout InfinitePay R$ ${valor.toFixed(2).replace('.', ',')} criado! Ao pagar por ele, a InfinitePay disparará o webhook automático de verdade.`
+        ? `Fatura Teste R$ ${valor.toFixed(2).replace('.', ',')} criada${whatsappCobrancaEnviado ? ` e enviada no WhatsApp (${whatsappDestinoUsado})` : ''}!`
         : `Link de Checkout InfinitePay gerado com sucesso${handleDetectado ? ` para @${handleDetectado}` : ''}! (API api.checkout.infinitepay.io)`,
     })
   } catch (err: any) {

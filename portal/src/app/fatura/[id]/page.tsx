@@ -234,25 +234,34 @@ export default function FaturaPublicaPage({ params }: { params: Promise<{ id: st
                   <span>⚡ Liberação Automática Imediata após o Pagamento</span>
                 </div>
 
-                {/* Botão Link Checkout InfinitePay (Pix / Cartão) */}
-                {fatura.payment_url && (
-                  <div className="bg-white rounded-2xl p-5 border-2 border-emerald-200 shadow-sm">
-                    <p className="text-xs font-semibold text-slate-600 mb-3">
-                      Pague diretamente no ambiente seguro da <strong>InfinitePay</strong> via Pix ou Cartão com baixa automática imediata:
-                    </p>
+                {/* Botão Link Checkout InfinitePay (Pix QR Code / Cartão com Webhook Automático) */}
+                {fatura.payment_url ? (
+                  <div className="bg-white rounded-2xl p-6 border-2 border-emerald-200 shadow-sm space-y-4">
+                    <div className="space-y-1.5">
+                      <h3 className="text-base font-extrabold text-slate-900">
+                        Pagamento Seguro via InfinitePay
+                      </h3>
+                      <p className="text-xs text-slate-600 max-w-md mx-auto">
+                        Clique no botão abaixo para abrir o ambiente oficial da <strong>InfinitePay</strong> e pagar usando <strong>QR Code Pix, Pix Copia e Cola ou Cartão</strong> com confirmação e liberação automática em segundos.
+                      </p>
+                    </div>
                     <a
                       href={fatura.payment_url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-lg shadow-emerald-600/20 transition active:scale-95"
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-lg shadow-emerald-600/25 transition active:scale-95"
                     >
-                      <span>💳 Pagar Online via InfinitePay (Pix / Cartão)</span>
+                      <span>💳 Pagar Agora via InfinitePay (Pix / Cartão)</span>
                       <ExternalLink size={16} />
                     </a>
+                    <div className="pt-3 border-t border-slate-100 text-left text-xs text-slate-500 space-y-1">
+                      <p className="font-semibold text-slate-700">Como funciona:</p>
+                      <p>1. Toque em <strong>Pagar Agora via InfinitePay</strong>.</p>
+                      <p>2. Escolha <strong>Pix</strong> (QR Code ou Copia e Cola) ou <strong>Cartão</strong>.</p>
+                      <p>3. Assim que concluir, esta tela atualizará automaticamente confirmando sua quitação!</p>
+                    </div>
                   </div>
-                )}
-
-                {qrCodeDataUrl ? (
+                ) : qrCodeDataUrl ? (
                   <div className="flex flex-col items-center">
                     <div className="p-3 bg-white rounded-2xl shadow-md border border-slate-200 mb-4 inline-block">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -268,14 +277,14 @@ export default function FaturaPublicaPage({ params }: { params: Promise<{ id: st
                       Aponte a câmera do aplicativo do seu banco para o QR Code acima para pagar.
                     </p>
                   </div>
-                ) : !fatura.payment_url ? (
+                ) : (
                   <div className="p-6 text-center text-slate-400 text-sm">
-                    Carregando opções de pagamento Pix...
+                    Carregando opções de pagamento...
                   </div>
-                ) : null}
+                )}
 
-                {/* Pix Copia e Cola */}
-                {fatura.qr_code_payload && (
+                {/* Pix Copia e Cola (somente quando não houver Link Checkout InfinitePay exclusivo) */}
+                {!fatura.payment_url && fatura.qr_code_payload && (
                   <div className="mt-2 text-left">
                     <label className="block text-xs font-bold text-slate-700 mb-1.5">
                       Código Pix Copia e Cola:
