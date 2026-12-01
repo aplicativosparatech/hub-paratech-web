@@ -164,14 +164,15 @@ export default function NovaContabilidadePage() {
     }
 
     const { login_email, login_senha, ...contabData } = formData
+    const primeiroContato = (contabData.contatos_fechamento || [])[0]
     
     const payload = {
       ...contabData,
       email_contato: contabData.email_contato?.trim().toLowerCase() || null,
-      whatsapp_arquivos_fiscais: contabData.whatsapp_arquivos_fiscais?.trim() || null,
-      email_arquivos_fiscais: contabData.email_arquivos_fiscais?.trim().toLowerCase() || null,
-      receber_arquivos_whatsapp: Boolean(contabData.receber_arquivos_whatsapp),
-      receber_arquivos_email: Boolean(contabData.receber_arquivos_email),
+      whatsapp_arquivos_fiscais: (primeiroContato?.whatsapp || contabData.whatsapp_arquivos_fiscais || '').trim() || null,
+      email_arquivos_fiscais: (primeiroContato?.email || contabData.email_arquivos_fiscais || '').trim().toLowerCase() || null,
+      receber_arquivos_whatsapp: Boolean(contabData.admin_permite_envio_whatsapp),
+      receber_arquivos_email: Boolean(contabData.admin_permite_envio_email),
       admin_permite_envio_whatsapp: Boolean(contabData.admin_permite_envio_whatsapp),
       admin_permite_envio_email: Boolean(contabData.admin_permite_envio_email),
       contatos_fechamento: contabData.contatos_fechamento || [],
@@ -313,153 +314,83 @@ export default function NovaContabilidadePage() {
             </div>
           </div>
 
-          {/* Seção Destacada: Recepção de Arquivos Fiscais */}
+          {/* CARD UNIFICADO: RECEPÇÃO & DESTINATÁRIOS PARA FECHAMENTOS CONTÁBEIS */}
           <div className="pt-4 border-t border-slate-100">
-            <div className="p-5 bg-gradient-to-br from-indigo-50/60 via-blue-50/30 to-slate-50 border-2 border-indigo-200 rounded-2xl shadow-xs space-y-5">
+            <div className="p-5 bg-gradient-to-br from-indigo-50/80 via-white to-emerald-50/40 border-2 border-indigo-200 rounded-2xl shadow-xs space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-indigo-100 gap-2">
                 <div className="flex items-center gap-2.5">
                   <div className="p-2 bg-indigo-600 text-white rounded-xl shadow-xs">
                     <FolderArchive size={20} />
                   </div>
                   <div>
-                    <h4 className="text-sm font-bold text-slate-900">
-                      Recepção de Arquivos Fiscais & Relatórios dos Clientes
-                    </h4>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      Configure se este escritório contábil pode receber automaticamente os XMLs, DANFEs e relatórios de fechamento fiscal via WhatsApp e E-mail.
-                    </p>
-                  </div>
-                </div>
-                <span className="text-[10px] uppercase font-black bg-indigo-100 text-indigo-800 px-2.5 py-1 rounded-md border border-indigo-200 self-start sm:self-auto">
-                  Controle do Administrador
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                
-                {/* Canal WhatsApp */}
-                <div className="p-4 bg-white rounded-xl border border-indigo-100 shadow-2xs space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <Phone size={16} className="text-emerald-600" />
-                      <label className="text-xs font-bold text-slate-800">
-                        Permitir Envio por WhatsApp (Admin)
-                      </label>
-                    </div>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input 
-                        type="checkbox" 
-                        checked={formData.admin_permite_envio_whatsapp} 
-                        onChange={e => setFormData({ ...formData, admin_permite_envio_whatsapp: e.target.checked })} 
-                        className="sr-only peer" 
-                      />
-                      <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
-                    </label>
-                  </div>
-
-                  {formData.admin_permite_envio_whatsapp && (
-                    <div className="space-y-2 pt-2 border-t border-slate-100 animate-in fade-in">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs text-slate-600 font-medium">Ativar envio para este número</span>
-                        <input 
-                          type="checkbox" 
-                          id="rec-whats"
-                          checked={formData.receber_arquivos_whatsapp} 
-                          onChange={e => setFormData({ ...formData, receber_arquivos_whatsapp: e.target.checked })} 
-                          className="rounded text-blue-600 focus:ring-blue-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          Número do WhatsApp para Arquivos Fiscais
-                        </label>
-                        <input 
-                          type="text" 
-                          placeholder="Ex: 5511999999999 (Se vazio, usa o principal)" 
-                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50/50 text-xs font-medium"
-                          value={formData.whatsapp_arquivos_fiscais} 
-                          onChange={e => setFormData({ ...formData, whatsapp_arquivos_fiscais: e.target.value })} 
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Canal E-mail */}
-                <div className="p-4 bg-white rounded-xl border border-indigo-100 shadow-2xs space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <Mail size={16} className="text-blue-600" />
-                      <label className="text-xs font-bold text-slate-800">
-                        Permitir Envio por E-mail (Admin)
-                      </label>
-                    </div>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input 
-                        type="checkbox" 
-                        checked={formData.admin_permite_envio_email} 
-                        onChange={e => setFormData({ ...formData, admin_permite_envio_email: e.target.checked })} 
-                        className="sr-only peer" 
-                      />
-                      <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
-                    </label>
-                  </div>
-
-                  {formData.admin_permite_envio_email && (
-                    <div className="space-y-2 pt-2 border-t border-slate-100 animate-in fade-in">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs text-slate-600 font-medium">Ativar envio para este e-mail</span>
-                        <input 
-                          type="checkbox" 
-                          id="rec-mail"
-                          checked={formData.receber_arquivos_email} 
-                          onChange={e => setFormData({ ...formData, receber_arquivos_email: e.target.checked })} 
-                          className="rounded text-blue-600 focus:ring-blue-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          E-mail para Recebimento de Arquivos Fiscais
-                        </label>
-                        <input 
-                          type="email" 
-                          placeholder="Ex: fiscal@contabilidade.com (Se vazio, usa o principal)" 
-                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50/50 text-xs font-medium lowercase"
-                          value={formData.email_arquivos_fiscais} 
-                          onChange={e => setFormData({ ...formData, email_arquivos_fiscais: e.target.value.toLowerCase() })} 
-                          onBlur={e => setFormData(prev => ({ ...prev, email_arquivos_fiscais: e.target.value.trim().toLowerCase() }))}
-                          autoCapitalize="none"
-                          spellCheck={false}
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-              </div>
-            </div>
-          </div>
-
-          {/* CARD EXCLUSIVO: DESTINATÁRIOS PARA FECHAMENTOS CONTÁBEIS (MÚLTIPLOS) */}
-          <div className="pt-4 border-t border-slate-100">
-            <div className="p-5 bg-gradient-to-br from-indigo-50/80 via-white to-emerald-50/40 border-2 border-indigo-200 rounded-2xl space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-indigo-100">
-                <div className="flex items-center gap-2.5">
-                  <div className="p-2 bg-indigo-600 text-white rounded-xl shadow-xs">
-                    <FolderArchive size={20} />
-                  </div>
-                  <div>
                     <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                      Destinatários para Fechamentos Contábeis
+                      Recepção & Destinatários para Fechamentos Contábeis
                     </h3>
-                    <p className="text-xs text-slate-500">
-                      Cadastre um ou mais responsáveis (Nome, WhatsApp, E-mail e Dia de Envio) para receber os fechamentos mensais das empresas vinculadas a esta contabilidade.
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Controle os canais liberados pelo Administrador e cadastre os responsáveis (Nome, WhatsApp, E-mail e Dia de Envio) para recebimento automático de XMLs e fechamentos.
                     </p>
                   </div>
                 </div>
-                <span className="text-[10px] uppercase font-black bg-indigo-100 text-indigo-800 px-2.5 py-1 rounded-md border border-indigo-200 self-start sm:self-auto">
-                  Múltiplos Contatos
+                <span className="text-[10px] uppercase font-black bg-indigo-100 text-indigo-800 px-2.5 py-1 rounded-md border border-indigo-200 self-start sm:self-auto shrink-0">
+                  Múltiplos Contatos • Admin
                 </span>
+              </div>
+
+              {/* Controles de Canal do Administrador */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-3.5 bg-white rounded-xl border border-indigo-100 shadow-2xs flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Phone size={16} className="text-emerald-600 shrink-0" />
+                    <div>
+                      <span className="text-xs font-bold text-slate-800 block">
+                        Permitir Envio por WhatsApp (Admin)
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        Libera disparos automáticos no WhatsApp para esta contabilidade
+                      </span>
+                    </div>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input 
+                      type="checkbox" 
+                      checked={formData.admin_permite_envio_whatsapp} 
+                      onChange={e => setFormData({
+                        ...formData,
+                        admin_permite_envio_whatsapp: e.target.checked,
+                        receber_arquivos_whatsapp: e.target.checked
+                      })} 
+                      className="sr-only peer" 
+                    />
+                    <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
+                  </label>
+                </div>
+
+                <div className="p-3.5 bg-white rounded-xl border border-indigo-100 shadow-2xs flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Mail size={16} className="text-blue-600 shrink-0" />
+                    <div>
+                      <span className="text-xs font-bold text-slate-800 block">
+                        Permitir Envio por E-mail (Admin)
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        Libera envio automático de XMLs e ZIPs por e-mail para esta contabilidade
+                      </span>
+                    </div>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input 
+                      type="checkbox" 
+                      checked={formData.admin_permite_envio_email} 
+                      onChange={e => setFormData({
+                        ...formData,
+                        admin_permite_envio_email: e.target.checked,
+                        receber_arquivos_email: e.target.checked
+                      })} 
+                      className="sr-only peer" 
+                    />
+                    <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+                  </label>
+                </div>
               </div>
 
               <ContatosFechamentoInput

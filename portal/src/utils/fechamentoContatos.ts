@@ -82,21 +82,23 @@ export function resolverContatosContabilidade(contab: any): DestinatarioFechamen
   if (!contab) return []
   const contabNome = contab.nome_fantasia || contab.razao_social || 'Contabilidade'
   const estruturados = parseContatosFechamento(contab.contatos_fechamento)
+  const permiteWpp = contab.admin_permite_envio_whatsapp !== false
+  const permiteMail = contab.admin_permite_envio_email !== false
 
   if (estruturados.length > 0) {
-    return estruturados.map(c => ({
-      origem: 'contabilidade',
-      nome: c.nome || contab.nome_responsavel || contabNome,
-      whatsapp: c.whatsapp,
-      email: c.email,
-      dia_envio: c.dia_envio,
-      contabilidadeNome: contabNome
-    }))
+    return estruturados
+      .map(c => ({
+        origem: 'contabilidade' as const,
+        nome: c.nome || contab.nome_responsavel || contabNome,
+        whatsapp: permiteWpp ? c.whatsapp : '',
+        email: permiteMail ? c.email : '',
+        dia_envio: c.dia_envio,
+        contabilidadeNome: contabNome
+      }))
+      .filter(c => Boolean(c.whatsapp || (c.email && c.email.includes('@'))))
   }
 
   // Fallback padrão: sempre leva os contatos principais ou específicos de arquivos da contabilidade
-  const permiteWpp = contab.admin_permite_envio_whatsapp !== false
-  const permiteMail = contab.admin_permite_envio_email !== false
   const wppLegado = permiteWpp ? normalizarWhatsappFechamento(contab.whatsapp_arquivos_fiscais || contab.whatsapp) : ''
   const mailLegado = permiteMail ? String(contab.email_arquivos_fiscais || contab.email_contato || '').trim().toLowerCase() : ''
 
