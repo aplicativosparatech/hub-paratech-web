@@ -42,11 +42,24 @@ export async function POST(request: Request) {
 
     const faturaId = registrarFaturaTeste ? crypto.randomUUID() : `teste-${Date.now()}`
 
+    // Prepara telefone teste antecipadamente para pré-preencher a etapa Contato do Checkout InfinitePay
+    let whatsappTestePrep = String(body.whatsapp_teste || '').replace(/\D/g, '')
+    if (registrarFaturaTeste && !whatsappTestePrep) {
+      const adminWpp = await obterAdminWhatsAppNumber(supabase)
+      whatsappTestePrep = String(adminWpp || '').replace(/\D/g, '')
+    }
+    if ((whatsappTestePrep.length === 10 || whatsappTestePrep.length === 11) && !whatsappTestePrep.startsWith('55')) {
+      whatsappTestePrep = `55${whatsappTestePrep}`
+    }
+
     const res = await createInfinitePayLink({
       amount: valor,
       description: registrarFaturaTeste
         ? 'Teste Real Checkout InfinitePay (Webhook Automatico)'
         : 'Teste Conexao Checkout InfinitePay - Hub Paratech',
+      customerName: registrarFaturaTeste ? 'Cliente Teste Paratech' : undefined,
+      customerEmail: registrarFaturaTeste ? 'financeiro@paratechsolucoes.com.br' : undefined,
+      customerPhone: whatsappTestePrep || undefined,
       invoiceId: faturaId,
       handleOverride: handleNormalizado || undefined,
       apiKeyOverride: apiKeyInformada || undefined,
@@ -74,14 +87,7 @@ export async function POST(request: Request) {
     let whatsappErro: string | null = null
 
     if (registrarFaturaTeste) {
-      let whatsappTeste = String(body.whatsapp_teste || '').replace(/\D/g, '')
-      if (!whatsappTeste) {
-        const adminWpp = await obterAdminWhatsAppNumber(supabase)
-        whatsappTeste = String(adminWpp || '').replace(/\D/g, '')
-      }
-      if ((whatsappTeste.length === 10 || whatsappTeste.length === 11) && !whatsappTeste.startsWith('55')) {
-        whatsappTeste = `55${whatsappTeste}`
-      }
+      const whatsappTeste = whatsappTestePrep
       whatsappDestinoUsado = whatsappTeste || null
 
       const hojeSp = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })

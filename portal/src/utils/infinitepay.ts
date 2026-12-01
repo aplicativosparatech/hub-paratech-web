@@ -149,17 +149,19 @@ export async function createInfinitePayLink({
     ],
     order_nsu: invoiceId,
     redirect_url: `${cleanSiteUrl}/fatura/${invoiceId}`,
-    webhook_url: `${cleanSiteUrl}/api/webhooks/infinitepay`
+    webhook_url: `${cleanSiteUrl}/api/webhooks/infinitepay`,
+    ...(apiKey ? { options: { require_delivery_address: false } } : {})
   }
 
-  // Adiciona dados do cliente se válidos
+  // Adiciona dados do cliente se válidos (pré-preenche etapa Contato do Checkout)
   if (customerName || customerEmail || customerPhone) {
     const customer: Record<string, string> = {}
     if (customerName) customer.name = customerName.substring(0, 80)
     if (customerEmail && customerEmail.includes('@')) customer.email = customerEmail.trim().toLowerCase()
     if (customerPhone) {
-      const digits = customerPhone.replace(/\D/g, '')
-      if (digits.length >= 10) {
+      const primeiroNumero = customerPhone.split(/[,;\n/]+/)[0] || customerPhone
+      const digits = primeiroNumero.replace(/\D/g, '')
+      if (digits.length >= 10 && digits.length <= 13) {
         customer.phone_number = digits.startsWith('55') ? `+${digits}` : `+55${digits}`
       }
     }

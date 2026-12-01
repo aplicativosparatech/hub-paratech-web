@@ -312,12 +312,14 @@ export default function FaturaPublicaPage({ params }: { params: Promise<{ id: st
                   </div>
                 )}
 
-                <div className="mt-6 pt-4 border-t border-slate-200 text-left text-xs text-slate-500 space-y-1.5">
-                  <p className="font-semibold text-slate-700">Como pagar:</p>
-                  <p>1. Abra o app do seu banco e escolha a opção <strong>Pix</strong>.</p>
-                  <p>2. Selecione <strong>Pix Copia e Cola</strong> ou aponte a câmera para o QR Code.</p>
-                  <p>3. Conclua o pagamento. O seu sistema será desbloqueado e sincronizado automaticamente em poucos segundos!</p>
-                </div>
+                {!fatura.payment_url && (
+                  <div className="mt-6 pt-4 border-t border-slate-200 text-left text-xs text-slate-500 space-y-1.5">
+                    <p className="font-semibold text-slate-700">Como pagar:</p>
+                    <p>1. Abra o app do seu banco e escolha a opção <strong>Pix</strong>.</p>
+                    <p>2. Selecione <strong>Pix Copia e Cola</strong> ou aponte a câmera para o QR Code.</p>
+                    <p>3. Conclua o pagamento. O seu sistema será desbloqueado e sincronizado automaticamente em poucos segundos!</p>
+                  </div>
+                )}
               </div>
             )}
 
