@@ -17,6 +17,7 @@ import { useTableFeatures } from '@/hooks/useTableFeatures'
 import { ResizableSortableTh } from '@/components/ui/ResizableSortableTh'
 import { useGlobalClient } from '@/components/GlobalClientContext'
 import CompetenciaSelector from '@/components/CompetenciaSelector'
+import { obterCompetenciaAtualBrasil } from '@/utils/dateBrasil'
 
 export default function CorretorTributarioPage() {
   const router = useRouter()
@@ -33,7 +34,7 @@ export default function CorretorTributarioPage() {
 
   // Filtros de Execução da Auditoria
   const [tipoFiltro, setTipoFiltro] = useState<'mes' | 'periodo' | 'numeracao'>('mes')
-  const [selectedMonth, setSelectedMonth] = useState<string>('2026-09')
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => obterCompetenciaAtualBrasil())
   const [dataInicio, setDataInicio] = useState<string>('')
   const [dataFim, setDataFim] = useState<string>('')
   const [numeroInicio, setNumeroInicio] = useState<string>('')

@@ -216,3 +216,53 @@ export function formatarHubSyncBrasil(dateStr?: string | null): {
 
   return { diaMes, horaMin, dataFormatada, isHoje, diffMin, diffHoras }
 }
+
+const NOMES_MESES_PT = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+]
+
+/**
+ * Retorna a competência atual no fuso oficial do Brasil (America/Sao_Paulo) no formato YYYY-MM.
+ */
+export function obterCompetenciaAtualBrasil(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: FUSO_BRASIL,
+      year: 'numeric',
+      month: '2-digit'
+    }).format(new Date()) // Ex: '2026-11'
+  } catch {
+    const d = new Date()
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+  }
+}
+
+/**
+ * Gera dinamicamente uma lista dos últimos N meses de competência com base na data real do Brasil.
+ * O mês corrente recebe o marcador "(Competência Atual)" e o anterior "(Mês Anterior)".
+ */
+export function gerarOpcoesCompetenciaDinamicas(qtdMeses = 24): Array<{ valor: string; label: string }> {
+  const atualStr = obterCompetenciaAtualBrasil()
+  const [anoStr, mesStr] = atualStr.split('-')
+  const anoAtual = parseInt(anoStr, 10)
+  const mesAtual = parseInt(mesStr, 10) // 1 a 12
+
+  const opcoes: Array<{ valor: string; label: string }> = []
+  for (let i = 0; i < qtdMeses; i++) {
+    const d = new Date(anoAtual, (mesAtual - 1) - i, 1)
+    const ano = d.getFullYear()
+    const mes = d.getMonth() + 1
+    const valor = `${ano}-${String(mes).padStart(2, '0')}`
+    const nomeMes = NOMES_MESES_PT[mes - 1]
+    let sufixo = ''
+    if (i === 0) sufixo = ' (Competência Atual)'
+    else if (i === 1) sufixo = ' (Mês Anterior)'
+
+    opcoes.push({
+      valor,
+      label: `${nomeMes} / ${ano}${sufixo}`
+    })
+  }
+  return opcoes
+}

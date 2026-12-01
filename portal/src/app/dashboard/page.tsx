@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, useMemo } from 'react'
 import { createClient } from '@/utils/supabase/client'
+import { obterCompetenciaAtualBrasil, gerarOpcoesCompetenciaDinamicas } from '@/utils/dateBrasil'
 import { 
   Users, Building2, AlertTriangle, Receipt, BarChart3, MapPin, 
   Sparkles, ShieldCheck, ArrowRight, Calendar, Filter, Clock, 
@@ -49,7 +50,7 @@ export default function DashboardPage() {
     uf?: string
   }>>([])
   const [selectedClienteId, setSelectedClienteId] = useState<string>('')
-  const [mesCompetencia, setMesCompetencia] = useState<string>('2026-09')
+  const [mesCompetencia, setMesCompetencia] = useState<string>(() => obterCompetenciaAtualBrasil())
   const [isFechamentoModalOpen, setIsFechamentoModalOpen] = useState(false)
   const [termoBuscaCliente, setTermoBuscaCliente] = useState('')
   const [isOpenBuscaCliente, setIsOpenBuscaCliente] = useState(false)
@@ -666,21 +667,8 @@ export default function DashboardPage() {
 
   const faturasStatus = getFaturasStatus()
 
-  // Opções de Mês de Competência
-  const mesesOpcoes = [
-    { valor: '2026-10', label: 'Outubro / 2026 (Competência Atual)' },
-    { valor: '2026-09', label: 'Setembro / 2026 (Base com 582 XMLs)' },
-    { valor: '2026-08', label: 'Agosto / 2026' },
-    { valor: '2026-07', label: 'Julho / 2026' },
-    { valor: '2026-06', label: 'Junho / 2026' },
-    { valor: '2026-05', label: 'Maio / 2026' },
-    { valor: '2026-04', label: 'Abril / 2026' },
-    { valor: '2026-03', label: 'Março / 2026' },
-    { valor: '2026-02', label: 'Fevereiro / 2026' },
-    { valor: '2026-01', label: 'Janeiro / 2026' },
-    { valor: '2025-12', label: 'Dezembro / 2025' },
-    { valor: '2025-11', label: 'Novembro / 2025' }
-  ]
+  // Opções dinâmicas de Mês de Competência (sempre inclui o mês corrente e últimos 24 meses no fuso de Brasília)
+  const mesesOpcoes = useMemo(() => gerarOpcoesCompetenciaDinamicas(24), [])
 
   const clienteSelecionadoObj = listaClientes.find(c => c.id === selectedClienteId)
   const clienteNomeExibicao = clienteSelecionadoObj
