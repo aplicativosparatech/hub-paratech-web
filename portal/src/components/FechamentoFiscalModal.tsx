@@ -5,9 +5,12 @@ import {
   X, Package, Download, CheckCircle2, AlertTriangle, FileText, 
   FileSpreadsheet, FileCode, CheckSquare, Square, FolderArchive, 
   FolderSync, ArrowUpDown, Bookmark, Sparkles, Clock, Loader2,
-  Calendar, Layers, ShieldCheck, ShieldAlert, FileX, Send, Mail, Phone, ChevronUp, ChevronDown
+  Calendar, Layers, ShieldCheck, ShieldAlert, FileX, Send, Mail, Phone, ChevronUp, ChevronDown,
+  Building2, Users, ExternalLink
 } from 'lucide-react'
+import Link from 'next/link'
 import { createClient } from '@/utils/supabase/client'
+import { formatarWhatsappFechamentoVisual } from '@/utils/fechamentoContatos'
 import { 
   FechamentoPreferencias, 
   PREFERENCIAS_FECHAMENTO_PADRAO,
@@ -61,6 +64,19 @@ export default function FechamentoFiscalModal({
   // Estados de Envio E-mail via Resend
   const [enviandoEmail, setEnviandoEmail] = useState(false)
   const [emailStatus, setEmailStatus] = useState<{ tipo: 'sucesso' | 'erro' | 'info'; texto: string } | null>(null)
+
+  // Destinatários herdados da Contabilidade vinculada e/ou contatos próprios do Cliente
+  const [destinatariosCadastrados, setDestinatariosCadastrados] = useState<{
+    usar_contabilidade: boolean
+    usar_proprios: boolean
+    contabilidade_nome?: string | null
+    contatos_contabilidade?: Array<{ nome: string; whatsapp: string; email: string; dia_envio: number }>
+    contatos_proprios?: Array<{ nome: string; whatsapp: string; email: string; dia_envio: number }>
+    whatsapps: Array<{ nome: string; whatsapp: string; dia_envio: number; origem: string }>
+    emails: Array<{ nome: string; email: string; dia_envio: number; origem: string }>
+  } | null>(null)
+  const [usarContabilidadeDash, setUsarContabilidadeDash] = useState<boolean>(true)
+  const [usarPropriosDash, setUsarPropriosDash] = useState<boolean>(false)
 
   // Estados de Processamento e Progresso Real
   const [processando, setProcessando] = useState(false)
@@ -127,16 +143,31 @@ export default function FechamentoFiscalModal({
           const res = await fetch(`/api/fechamento-fiscal/configuracao?cliente_id=${clienteId}`)
           if (res.ok) {
             const data = await res.json()
+            const dest = data?.destinatarios_cadastrados
+            if (isMounted && dest) {
+              setDestinatariosCadastrados(dest)
+              setUsarContabilidadeDash(Boolean(dest.usar_contabilidade))
+              setUsarPropriosDash(Boolean(dest.usar_proprios))
+            }
+
+            // Fallback de propagação: se não houver config manual no agendamento, herda contato próprio ou da contabilidade
+            const primeiroProprio = dest?.contatos_proprios?.[0]
+            const primeiroContab = dest?.contatos_contabilidade?.[0]
+
             if (data?.config && isMounted) {
               temConfigSalva = true
               const rel = data.config.relatorios || {}
+              const wppResolvido = data.config.whatsapp || primeiroProprio?.whatsapp || ''
+              const emailResolvido = data.config.email || primeiroProprio?.email || ''
+              const diaResolvido = data.config.dia_mes || primeiroProprio?.dia_envio || primeiroContab?.dia_envio || prefsBase.envioDiaMes || 5
+
               const novoEstado: FechamentoPreferencias = {
                 ...prefsBase,
                 ...rel,
                 envioAutomaticoAtivo: Boolean(data.config.is_ativo),
-                envioDiaMes: data.config.dia_mes || prefsBase.envioDiaMes || 5,
-                envioWhatsapp: data.config.whatsapp ?? '',
-                envioEmail: data.config.email ?? '',
+                envioDiaMes: diaResolvido,
+                envioWhatsapp: wppResolvido,
+                envioEmail: emailResolvido,
                 dispararWhatsappAoGerar: Boolean(data.config.disparar_whatsapp_ao_gerar),
                 dispararEmailAoGerar: Boolean(data.config.disparar_email_ao_gerar)
               }
@@ -144,6 +175,14 @@ export default function FechamentoFiscalModal({
               if (typeof window !== 'undefined') {
                 localStorage.setItem(storageKeyCliente, JSON.stringify(novoEstado))
               }
+            } else if (isMounted && (primeiroProprio || primeiroContab)) {
+              const fonteInicial = primeiroProprio || primeiroContab
+              setPrefs(prev => ({
+                ...prev,
+                envioDiaMes: fonteInicial?.dia_envio || prev.envioDiaMes || 5,
+                envioWhatsapp: primeiroProprio?.whatsapp || '',
+                envioEmail: primeiroProprio?.email || ''
+              }))
             }
           }
         } catch (err) {
@@ -210,7 +249,7 @@ export default function FechamentoFiscalModal({
         localStorage.setItem(storageKeyCliente, JSON.stringify(prefs))
       }
 
-      // 2. Grava no banco de dados para persistir tudo (agendamento, contatos, disparo imediato e relatórios)
+      // 2. Grava no banco de dados para persistir tudo e propagar bidirecionalmente com o cadastro do cliente
       if (clienteId) {
         const res = await fetch('/api/fechamento-fiscal/configuracao', {
           method: 'POST',
@@ -223,6 +262,8 @@ export default function FechamentoFiscalModal({
             email: prefs.envioEmail || '',
             disparar_whatsapp_ao_gerar: Boolean(prefs.dispararWhatsappAoGerar),
             disparar_email_ao_gerar: Boolean(prefs.dispararEmailAoGerar),
+            fechamento_usar_contabilidade: Boolean(usarContabilidadeDash),
+            fechamento_usar_proprios: Boolean(usarPropriosDash),
             relatorios: {
               relNfeEntrada: prefs.relNfeEntrada,
               relNfseEntrada: prefs.relNfseEntrada,
@@ -250,6 +291,19 @@ export default function FechamentoFiscalModal({
           const errData = await res.json().catch(() => ({}))
           throw new Error(errData.error || 'Falha ao gravar configuração no banco de dados.')
         }
+
+        // Recarrega os destinatários resolvidos em tempo real para refletir a propagação
+        try {
+          const resRefresh = await fetch(`/api/fechamento-fiscal/configuracao?cliente_id=${clienteId}`)
+          if (resRefresh.ok) {
+            const refreshData = await resRefresh.json()
+            if (refreshData?.destinatarios_cadastrados) {
+              setDestinatariosCadastrados(refreshData.destinatarios_cadastrados)
+              setUsarContabilidadeDash(Boolean(refreshData.destinatarios_cadastrados.usar_contabilidade))
+              setUsarPropriosDash(Boolean(refreshData.destinatarios_cadastrados.usar_proprios))
+            }
+          }
+        } catch (_) {}
       }
 
       const canaisAtivos: string[] = []
@@ -273,10 +327,12 @@ export default function FechamentoFiscalModal({
   // Disparo Imediato via API do WhatsApp (Função 1)
   const handleEnviarWhatsapp = async (resumoParam?: any, empresaParam?: any) => {
     const destino = (prefs.envioWhatsapp || '').replace(/\D/g, '')
-    if (!destino) {
+    const temCadastradosWpp = Boolean(destinatariosCadastrados?.whatsapps && destinatariosCadastrados.whatsapps.length > 0)
+
+    if (!destino && !temCadastradosWpp) {
       setWhatsappStatus({
         tipo: 'erro',
-        texto: 'Por favor, informe o número de WhatsApp (sem o +55) antes de disparar o fechamento.'
+        texto: 'Por favor, informe o número de WhatsApp ou configure destinatários de fechamento na Contabilidade/Cliente.'
       })
       return
     }
@@ -295,6 +351,7 @@ export default function FechamentoFiscalModal({
           cliente_id: clienteId,
           competencia: mesCompetencia,
           whatsapp: destino,
+          usar_cadastrados: true,
           resumo: resumoParam || dadosResumoEnvio,
           empresa: empresaParam || dadosEmpresaEnvio || { razao_social: clienteNome || 'Empresa' }
         })
@@ -307,7 +364,7 @@ export default function FechamentoFiscalModal({
 
       setWhatsappStatus({
         tipo: 'sucesso',
-        texto: `Resumo do Fechamento Fiscal enviado com sucesso via API do WhatsApp para ${destino}!`
+        texto: data.message || `Resumo do Fechamento Fiscal enviado com sucesso via API do WhatsApp!`
       })
     } catch (err: any) {
       console.error('Falha no envio WhatsApp:', err)
@@ -323,11 +380,12 @@ export default function FechamentoFiscalModal({
   // Disparo de Fechamento via E-mail (Resend)
   const handleEnviarEmail = async (resumoParam?: any, empresaParam?: any) => {
     const destino = (prefs.envioEmail || '').trim()
+    const temCadastradosEmail = Boolean(destinatariosCadastrados?.emails && destinatariosCadastrados.emails.length > 0)
 
-    if (!destino || !destino.includes('@')) {
+    if ((!destino || !destino.includes('@')) && !temCadastradosEmail) {
       setEmailStatus({
         tipo: 'erro',
-        texto: 'Por favor, informe um endereço de e-mail válido no campo de destino.'
+        texto: 'Por favor, informe um e-mail de destino ou configure destinatários de fechamento na Contabilidade/Cliente.'
       })
       return
     }
@@ -346,6 +404,7 @@ export default function FechamentoFiscalModal({
           cliente_id: clienteId,
           competencia: mesCompetencia,
           email: destino,
+          usar_cadastrados: true,
           resumo: resumoParam || dadosResumoEnvio,
           empresa: empresaParam || dadosEmpresaEnvio || { razao_social: clienteNome || 'Empresa' }
         })
@@ -358,7 +417,7 @@ export default function FechamentoFiscalModal({
 
       setEmailStatus({
         tipo: 'sucesso',
-        texto: `Fechamento Fiscal enviado com sucesso para ${destino} via Resend!`
+        texto: data.message || `Fechamento Fiscal enviado com sucesso via Resend!`
       })
     } catch (err: any) {
       console.error('Falha no envio de e-mail:', err)
@@ -758,24 +817,28 @@ export default function FechamentoFiscalModal({
 
       // Disparo imediato via WhatsApp ao gerar este fechamento
       if (prefs.dispararWhatsappAoGerar) {
-        if ((prefs.envioWhatsapp || '').replace(/\D/g, '')) {
+        const temNumeroManual = Boolean((prefs.envioWhatsapp || '').replace(/\D/g, ''))
+        const temNumeroCadastrado = Boolean(destinatariosCadastrados?.whatsapps && destinatariosCadastrados.whatsapps.length > 0)
+        if (temNumeroManual || temNumeroCadastrado) {
           await handleEnviarWhatsapp(resumoParaWhatsApp, empresa)
         } else {
           setWhatsappStatus({
             tipo: 'erro',
-            texto: 'Disparo de WhatsApp marcado, mas nenhum número foi informado no campo WhatsApp.'
+            texto: 'Disparo de WhatsApp marcado, mas nenhum número foi informado nem encontrado na Contabilidade/Cliente.'
           })
         }
       }
 
       // Disparo imediato via E-mail ao gerar este fechamento
       if (prefs.dispararEmailAoGerar) {
-        if ((prefs.envioEmail || '').includes('@')) {
+        const temEmailManual = Boolean((prefs.envioEmail || '').includes('@'))
+        const temEmailCadastrado = Boolean(destinatariosCadastrados?.emails && destinatariosCadastrados.emails.length > 0)
+        if (temEmailManual || temEmailCadastrado) {
           await handleEnviarEmail(resumoParaWhatsApp, empresa)
         } else {
           setEmailStatus({
             tipo: 'erro',
-            texto: 'Disparo de E-mail marcado, mas nenhum endereço válido foi informado no campo E-mail de Destino.'
+            texto: 'Disparo de E-mail marcado, mas nenhum endereço válido foi informado nem encontrado na Contabilidade/Cliente.'
           })
         }
       }
@@ -1840,8 +1903,90 @@ export default function FechamentoFiscalModal({
             </div>
 
             <p className="text-[11px] text-slate-500 leading-tight">
-              O sistema consolida os XMLs e relatórios fiscais do mês anterior e transmite automaticamente pelo WhatsApp e E-mail.
+              O sistema consolida os XMLs e relatórios fiscais do mês anterior e transmite automaticamente pelo WhatsApp e E-mail (propagando alterações nos dois sentidos com o cadastro do cliente).
             </p>
+
+            {/* SELEÇÃO DE DESTINATÁRIOS: CONTABILIDADE E/OU PRÓPRIOS DO CLIENTE */}
+            <div className="p-3 bg-white/90 border border-indigo-100 rounded-xl space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                  <Building2 size={13} className="text-indigo-600" />
+                  Destinatários do Fechamento Contábil
+                </span>
+                {clienteId && (
+                  <Link
+                    href={`/dashboard/clientes/${clienteId}/editar`}
+                    className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
+                  >
+                    <span>Gerenciar múltiplos contatos no Cliente</span>
+                    <ExternalLink size={11} />
+                  </Link>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                <label className={`flex items-start gap-2 p-2.5 rounded-lg border cursor-pointer transition ${
+                  usarContabilidadeDash ? 'bg-indigo-50/70 border-indigo-300' : 'bg-slate-50/70 border-slate-200'
+                }`}>
+                  <input
+                    type="checkbox"
+                    checked={usarContabilidadeDash}
+                    onChange={e => setUsarContabilidadeDash(e.target.checked)}
+                    className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500 w-4 h-4 cursor-pointer"
+                  />
+                  <div className="text-xs min-w-0">
+                    <div className="font-bold text-slate-800 flex items-center gap-1">
+                      <Building2 size={12} className="text-indigo-600 shrink-0" />
+                      <span>Contatos da Contabilidade</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {destinatariosCadastrados?.contabilidade_nome
+                        ? `${destinatariosCadastrados.contabilidade_nome} (${destinatariosCadastrados.contatos_contabilidade?.length || 0} contato(s))`
+                        : 'Nenhuma contabilidade vinculada'}
+                    </p>
+                  </div>
+                </label>
+
+                <label className={`flex items-start gap-2 p-2.5 rounded-lg border cursor-pointer transition ${
+                  usarPropriosDash ? 'bg-emerald-50/70 border-emerald-300' : 'bg-slate-50/70 border-slate-200'
+                }`}>
+                  <input
+                    type="checkbox"
+                    checked={usarPropriosDash}
+                    onChange={e => setUsarPropriosDash(e.target.checked)}
+                    className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
+                  />
+                  <div className="text-xs min-w-0">
+                    <div className="font-bold text-slate-800 flex items-center gap-1">
+                      <Users size={12} className="text-emerald-600 shrink-0" />
+                      <span>Contatos Próprios / Diferentes</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {(destinatariosCadastrados?.contatos_proprios?.length || 0) > 0
+                        ? `${destinatariosCadastrados?.contatos_proprios?.length} contato(s) próprios no cadastro`
+                        : 'Use os campos abaixo para definir'}
+                    </p>
+                  </div>
+                </label>
+              </div>
+
+              {/* Prévia dos contatos herdados da Contabilidade quando ativos */}
+              {usarContabilidadeDash && destinatariosCadastrados?.contatos_contabilidade && destinatariosCadastrados.contatos_contabilidade.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {destinatariosCadastrados.contatos_contabilidade.map((cc, idx) => (
+                    <span
+                      key={idx}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 text-indigo-900 border border-indigo-200 text-[10px] font-semibold"
+                    >
+                      <strong>{cc.nome}</strong>
+                      {cc.whatsapp ? `• ${formatarWhatsappFechamentoVisual(cc.whatsapp)}` : ''}
+                      {cc.email ? `• ${cc.email}` : ''}
+                      <span className="text-indigo-600 font-bold">(Dia {cc.dia_envio})</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* Campos de Contato e Dia (Exibidos sempre para permitir configurar tanto o envio imediato quanto o agendado) */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-indigo-100/70">

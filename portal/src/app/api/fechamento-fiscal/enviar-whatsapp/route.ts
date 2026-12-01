@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { sendWhatsAppMessage } from '@/utils/whatsapp'
+import { normalizarWhatsappFechamento, resolverDestinatariosFechamento } from '@/utils/fechamentoContatos'
 
 function formatCurrency(val: number) {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -9,7 +10,7 @@ function formatCurrency(val: number) {
 export async function POST(request: Request) {
   try {
     const body = await request.json()
-    const { cliente_id, competencia, whatsapp, resumo, empresa } = body
+    const { cliente_id, competencia, whatsapp, usar_cadastrados, resumo, empresa } = body
 
     if (!cliente_id && !empresa) {
       return NextResponse.json({ error: 'Identificação da empresa é obrigatória.' }, { status: 400 })
@@ -17,38 +18,81 @@ export async function POST(request: Request) {
 
     const supabase = createAdminClient()
 
-    // 1. Busca dados do cliente caso não tenham sido passados
     let nomeEmpresa = empresa?.nome_fantasia || empresa?.razao_social
     let cnpjEmpresa = empresa?.cnpj
-    let numeroDestino = (whatsapp || '').replace(/\D/g, '')
+    const numeroInformado = normalizarWhatsappFechamento(whatsapp)
 
-    if ((!nomeEmpresa || !numeroDestino) && cliente_id) {
+    const alvosEnvio: Array<{ nome: string; whatsapp: string; tipo: 'cliente' | 'contabilidade' }> = []
+    const numerosVistos = new Set<string>()
+
+    if (cliente_id) {
       const { data: cli } = await supabase
         .from('clientes')
-        .select('razao_social, nome_fantasia, cnpj, whatsapp')
+        .select('id, razao_social, nome_fantasia, nome_contato, cnpj, whatsapp, contabilidade_id, fechamento_usar_contabilidade, fechamento_usar_proprios, contatos_fechamento')
         .eq('id', cliente_id)
-        .single()
+        .maybeSingle()
 
       if (cli) {
         if (!nomeEmpresa) nomeEmpresa = cli.nome_fantasia || cli.razao_social
         if (!cnpjEmpresa) cnpjEmpresa = cli.cnpj
-        if (!numeroDestino && cli.whatsapp) numeroDestino = cli.whatsapp.replace(/\D/g, '')
+
+        let contab: any = null
+        if (cli.contabilidade_id) {
+          const { data: cData } = await supabase
+            .from('contabilidades')
+            .select('id, razao_social, nome_fantasia, nome_responsavel, whatsapp, email_contato, whatsapp_arquivos_fiscais, email_arquivos_fiscais, receber_arquivos_whatsapp, receber_arquivos_email, admin_permite_envio_whatsapp, admin_permite_envio_email, contatos_fechamento')
+            .eq('id', cli.contabilidade_id)
+            .maybeSingle()
+          contab = cData
+        }
+
+        // Se pediu para incluir cadastrados OU não informou número específico no input
+        if (usar_cadastrados || !numeroInformado) {
+          const resolvidos = resolverDestinatariosFechamento({ cliente: cli, contabilidade: contab })
+          for (const w of resolvidos.whatsappsUnicos) {
+            if (!numerosVistos.has(w.whatsapp)) {
+              numerosVistos.add(w.whatsapp)
+              alvosEnvio.push({
+                nome: w.nome,
+                whatsapp: w.whatsapp,
+                tipo: w.origem === 'contabilidade' ? 'contabilidade' : 'cliente'
+              })
+            }
+          }
+        }
+
+        // Fallback final: se nenhum cadastrado foi marcado/encontrado e não veio número manual, tenta whatsapp principal do cliente
+        if (alvosEnvio.length === 0 && !numeroInformado && cli.whatsapp) {
+          const fallbackNum = normalizarWhatsappFechamento(cli.whatsapp)
+          if (fallbackNum && !numerosVistos.has(fallbackNum)) {
+            numerosVistos.add(fallbackNum)
+            alvosEnvio.push({
+              nome: cli.nome_contato || nomeEmpresa || 'Responsável',
+              whatsapp: fallbackNum,
+              tipo: 'cliente'
+            })
+          }
+        }
       }
     }
 
-    if (!numeroDestino) {
+    // Se o administrador digitou explicitamente um número no campo do painel, garante que ele também receba (sem duplicar!)
+    if (numeroInformado && !numerosVistos.has(numeroInformado)) {
+      numerosVistos.add(numeroInformado)
+      alvosEnvio.unshift({
+        nome: nomeEmpresa || 'Responsável',
+        whatsapp: numeroInformado,
+        tipo: 'contabilidade'
+      })
+    }
+
+    if (alvosEnvio.length === 0) {
       return NextResponse.json({
-        error: 'Número de WhatsApp de destino não informado nem encontrado no cadastro da empresa.'
+        error: 'Nenhum número de WhatsApp válido foi informado nem encontrado nas configurações da Contabilidade/Cliente.'
       }, { status: 400 })
     }
 
-    // 2. Garante o formato DDI + DDD + Número para o disparo
-    let targetPhone = numeroDestino
-    if (!targetPhone.startsWith('55') && (targetPhone.length === 10 || targetPhone.length === 11)) {
-      targetPhone = '55' + targetPhone
-    }
-
-    // 3. Formata competência
+    // Formata competência
     let compFormatada = competencia || 'Mês Atual'
     if (competencia && competencia.includes('-')) {
       const [ano, mes] = competencia.split('-')
@@ -62,7 +106,7 @@ export async function POST(request: Request) {
       }
     }
 
-    // 4. Monta demonstrativo dos documentos fiscais
+    // Demonstrativo dos documentos fiscais
     const det = resumo?.detalhes || {}
     const nfeEnt = det.nfeEntrada || { qtd: 0, valor: 0 }
     const nfseEnt = det.nfseEntrada || { qtd: 0, valor: 0 }
@@ -75,69 +119,76 @@ export async function POST(request: Request) {
     const valorMovimentado = resumo?.valorTotal ?? (nfeSai.valor + nfceSai.valor + nfseSai.valor + nfeEnt.valor)
 
     const linhasDemonstrativo: string[] = []
-
-    if (nfeEnt.qtd > 0) {
-      linhasDemonstrativo.push(`📥 *NF-e Compras (Entradas):* ${nfeEnt.qtd} notas (${formatCurrency(nfeEnt.valor)})`)
-    }
-    if (nfseEnt.qtd > 0) {
-      linhasDemonstrativo.push(`📥 *NFS-e Tomados (Serviços):* ${nfseEnt.qtd} notas (${formatCurrency(nfseEnt.valor)})`)
-    }
-    if (nfeSai.qtd > 0) {
-      linhasDemonstrativo.push(`📤 *NF-e Vendas (Mod 55):* ${nfeSai.qtd} notas (${formatCurrency(nfeSai.valor)})`)
-    }
-    if (nfceSai.qtd > 0) {
-      linhasDemonstrativo.push(`📤 *NFC-e Consumidor (Mod 65):* ${nfceSai.qtd} notas (${formatCurrency(nfceSai.valor)})`)
-    }
-    if (nfseSai.qtd > 0) {
-      linhasDemonstrativo.push(`📤 *NFS-e Prestados (Serviços):* ${nfseSai.qtd} notas (${formatCurrency(nfseSai.valor)})`)
-    }
-    if (monof.qtd > 0) {
-      linhasDemonstrativo.push(`✨ *Produtos Monofásicos PIS/COFINS:* ${monof.qtd} itens segredados (${formatCurrency(monof.valor)})`)
-    }
+    if (nfeEnt.qtd > 0) linhasDemonstrativo.push(`📥 *NF-e Compras (Entradas):* ${nfeEnt.qtd} notas (${formatCurrency(nfeEnt.valor)})`)
+    if (nfseEnt.qtd > 0) linhasDemonstrativo.push(`📥 *NFS-e Tomados (Serviços):* ${nfseEnt.qtd} notas (${formatCurrency(nfseEnt.valor)})`)
+    if (nfeSai.qtd > 0) linhasDemonstrativo.push(`📤 *NF-e Vendas (Mod 55):* ${nfeSai.qtd} notas (${formatCurrency(nfeSai.valor)})`)
+    if (nfceSai.qtd > 0) linhasDemonstrativo.push(`📤 *NFC-e Consumidor (Mod 65):* ${nfceSai.qtd} notas (${formatCurrency(nfceSai.valor)})`)
+    if (nfseSai.qtd > 0) linhasDemonstrativo.push(`📤 *NFS-e Prestados (Serviços):* ${nfseSai.qtd} notas (${formatCurrency(nfseSai.valor)})`)
+    if (monof.qtd > 0) linhasDemonstrativo.push(`✨ *Produtos Monofásicos PIS/COFINS:* ${monof.qtd} itens segregados (${formatCurrency(monof.valor)})`)
 
     const demonstrativoTexto = linhasDemonstrativo.length > 0
       ? linhasDemonstrativo.join('\n')
       : '• Nenhum documento emitido na competência.'
 
-    // 5. Monta o corpo da mensagem com padrão corporativo elegante
-    const mensagem = [
-      `📦 *FECHAMENTO FISCAL MENSAL CONCLUÍDO*`,
-      `━━━━━━━━━━━━━━━━━━━━━━━━`,
-      `🏢 *Empresa:* ${nomeEmpresa || 'Empresa Cliente'}`,
-      cnpjEmpresa ? `📄 *CNPJ:* ${cnpjEmpresa}` : null,
-      `📅 *Competência:* ${compFormatada}`,
-      `━━━━━━━━━━━━━━━━━━━━━━━━`,
-      ``,
-      `📊 *Demonstrativo de Documentos Apurados:*`,
-      demonstrativoTexto,
-      ``,
-      `📁 *Resumo do Pacote ZIP:*`,
-      `• *Total de XMLs Arquivados:* ${totalXmls}`,
-      resumo?.totalRelatorios ? `• *Relatórios Consolidados:* ${resumo.totalRelatorios}` : null,
-      `• *Movimentação Contábil Geral:* ${formatCurrency(valorMovimentado)}`,
-      ``,
-      `✅ *Status:* Todos os documentos foram auditados, organizados por modalidade sem pastas vazias e empacotados em conformidade contábil.`,
-      ``,
-      `━━━━━━━━━━━━━━━━━━━━━━━━`,
-      `_HUB PARATECH - Automação & Inteligência Fiscal_`
-    ].filter(Boolean).join('\n')
+    const enviados: string[] = []
+    const falhas: string[] = []
 
-    // 6. Dispara mensagem usando a API ativa do WhatsApp
-    await sendWhatsAppMessage({
-      to: targetPhone,
-      message: mensagem,
-      remetente: 'Administrador (Manual)',
-      destinatarioTipo: 'contabilidade',
-      destinatarioNome: `Contabilidade (${nomeEmpresa})`,
-      motivo: `Fechamento Fiscal Manual (${compFormatada})`,
-      modelo: 'Fechamento Fiscal Completo',
-      clienteId: cliente_id || undefined,
-    })
+    for (const alvo of alvosEnvio) {
+      const saudacao = alvo.nome && alvo.nome !== nomeEmpresa ? `👤 *A/C:* ${alvo.nome}\n` : ''
+
+      const mensagem = [
+        `📦 *FECHAMENTO FISCAL MENSAL CONCLUÍDO*`,
+        `━━━━━━━━━━━━━━━━━━━━━━━━`,
+        `🏢 *Empresa:* ${nomeEmpresa || 'Empresa Cliente'}`,
+        saudacao ? saudacao.trimEnd() : null,
+        cnpjEmpresa ? `📄 *CNPJ:* ${cnpjEmpresa}` : null,
+        `📅 *Competência:* ${compFormatada}`,
+        `━━━━━━━━━━━━━━━━━━━━━━━━`,
+        ``,
+        `Olá${alvo.nome && alvo.nome !== nomeEmpresa ? `, ${alvo.nome}` : ''}! Segue o consolidado contábil referente à competência informada:`,
+        ``,
+        `📊 *Demonstrativo de Documentos Apurados:*`,
+        demonstrativoTexto,
+        ``,
+        `📁 *Resumo do Pacote ZIP:*`,
+        `• *Total de XMLs Arquivados:* ${totalXmls}`,
+        resumo?.totalRelatorios ? `• *Relatórios Consolidados:* ${resumo.totalRelatorios}` : null,
+        `• *Movimentação Contábil Geral:* ${formatCurrency(valorMovimentado)}`,
+        ``,
+        `✅ *Status:* Todos os documentos foram auditados, organizados por modalidade sem pastas vazias e empacotados em conformidade contábil.`,
+        ``,
+        `━━━━━━━━━━━━━━━━━━━━━━━━`,
+        `_HubFiscal é um produto Paratech Soluções 🤝 Tecnologia e parceria para manter sua empresa sempre protegida._`
+      ].filter(Boolean).join('\n')
+
+      try {
+        await sendWhatsAppMessage({
+          to: alvo.whatsapp,
+          message: mensagem,
+          remetente: 'Administrador (Manual)',
+          destinatarioTipo: alvo.tipo,
+          destinatarioNome: alvo.nome || nomeEmpresa || 'Destinatário',
+          motivo: `Fechamento Fiscal Manual (${compFormatada})`,
+          modelo: 'Fechamento Fiscal Completo',
+          clienteId: cliente_id || undefined,
+        })
+        enviados.push(`${alvo.nome} (${alvo.whatsapp})`)
+      } catch (errEnv: any) {
+        falhas.push(`${alvo.whatsapp}: ${errEnv?.message || 'Erro'}`)
+      }
+    }
+
+    if (enviados.length === 0) {
+      throw new Error(`Falha ao disparar para o(s) destinatário(s): ${falhas.join(' | ')}`)
+    }
 
     return NextResponse.json({
       success: true,
-      message: `Fechamento Fiscal enviado com sucesso para o WhatsApp ${targetPhone}!`,
-      destinatario: targetPhone
+      message: enviados.length === 1
+        ? `Fechamento Fiscal enviado com sucesso para ${enviados[0]}!`
+        : `Fechamento Fiscal enviado com sucesso para ${enviados.length} destinatário(s): ${enviados.join(', ')}!`,
+      destinatarios: enviados,
+      falhas
     })
 
   } catch (err: any) {

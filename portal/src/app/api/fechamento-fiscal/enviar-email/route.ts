@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { sendEmail } from '@/utils/email'
+import { resolverDestinatariosFechamento } from '@/utils/fechamentoContatos'
 
 function formatCurrency(val: number) {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -9,7 +10,7 @@ function formatCurrency(val: number) {
 export async function POST(request: Request) {
   try {
     const body = await request.json()
-    const { cliente_id, competencia, email, resumo, empresa } = body
+    const { cliente_id, competencia, email, usar_cadastrados, resumo, empresa } = body
 
     if (!cliente_id && !empresa) {
       return NextResponse.json({ error: 'Identificação da empresa é obrigatória.' }, { status: 400 })
@@ -19,43 +20,61 @@ export async function POST(request: Request) {
 
     let nomeEmpresa = empresa?.nome_fantasia || empresa?.razao_social
     let cnpjEmpresa = empresa?.cnpj
-    let emailDestino = (email || '').trim()
+    const emailInformado = (email || '').trim().toLowerCase()
 
-    // 1. Se o e-mail não veio no corpo, busca na empresa e na contabilidade vinculada
-    if (!emailDestino && cliente_id) {
+    const alvosEmail: Array<{ nome: string; email: string }> = []
+    const emailsVistos = new Set<string>()
+
+    if (cliente_id) {
       const { data: cli } = await supabase
         .from('clientes')
-        .select('razao_social, nome_fantasia, cnpj, email, email_fiscal, contabilidade_id')
+        .select('id, razao_social, nome_fantasia, nome_contato, cnpj, email_fiscal, contabilidade_id, fechamento_usar_contabilidade, fechamento_usar_proprios, contatos_fechamento')
         .eq('id', cliente_id)
-        .single()
+        .maybeSingle()
 
       if (cli) {
         if (!nomeEmpresa) nomeEmpresa = cli.nome_fantasia || cli.razao_social
         if (!cnpjEmpresa) cnpjEmpresa = cli.cnpj
-        
-        // Verifica se há contabilidade vinculada com permissão de envio de e-mail ativa
-        if (cli.contabilidade_id) {
-          const { data: contab } = await supabase
-            .from('contabilidades')
-            .select('email_fiscal, email, permitir_envio_email, envio_email_ativo')
-            .eq('id', cli.contabilidade_id)
-            .single()
 
-          if (contab && contab.permitir_envio_email !== false && contab.envio_email_ativo !== false) {
-            emailDestino = contab.email_fiscal || contab.email || ''
+        let contab: any = null
+        if (cli.contabilidade_id) {
+          const { data: cData } = await supabase
+            .from('contabilidades')
+            .select('id, razao_social, nome_fantasia, nome_responsavel, whatsapp, email_contato, whatsapp_arquivos_fiscais, email_arquivos_fiscais, receber_arquivos_whatsapp, receber_arquivos_email, admin_permite_envio_whatsapp, admin_permite_envio_email, contatos_fechamento')
+            .eq('id', cli.contabilidade_id)
+            .maybeSingle()
+          contab = cData
+        }
+
+        // Resolve via cadastro da Contabilidade e/ou contatos próprios do Cliente
+        if (usar_cadastrados || !emailInformado) {
+          const resolvidos = resolverDestinatariosFechamento({ cliente: cli, contabilidade: contab })
+          for (const em of resolvidos.emailsUnicos) {
+            if (em.email && em.email.includes('@') && !emailsVistos.has(em.email)) {
+              emailsVistos.add(em.email)
+              alvosEmail.push({ nome: em.nome, email: em.email })
+            }
           }
         }
 
-        // Se a contabilidade não definiu ou não está vinculada, usa o e-mail fiscal do cliente
-        if (!emailDestino) {
-          emailDestino = cli.email_fiscal || cli.email || ''
+        // Fallback para e-mail fiscal do cliente se nada encontrado e nada informado
+        if (alvosEmail.length === 0 && !emailInformado && cli.email_fiscal && cli.email_fiscal.includes('@')) {
+          const fallbackEmail = cli.email_fiscal.trim().toLowerCase()
+          emailsVistos.add(fallbackEmail)
+          alvosEmail.push({ nome: cli.nome_contato || nomeEmpresa || 'Responsável', email: fallbackEmail })
         }
       }
     }
 
-    if (!emailDestino || !emailDestino.includes('@')) {
+    // Se o administrador informou manualmente um e-mail no campo, inclui sem duplicar
+    if (emailInformado && emailInformado.includes('@') && !emailsVistos.has(emailInformado)) {
+      emailsVistos.add(emailInformado)
+      alvosEmail.unshift({ nome: nomeEmpresa || 'Responsável', email: emailInformado })
+    }
+
+    if (alvosEmail.length === 0) {
       return NextResponse.json({
-        error: 'Nenhum endereço de e-mail de destino válido foi encontrado para este cliente ou escritório contábil.'
+        error: 'Nenhum endereço de e-mail de destino válido foi encontrado nas configurações da Contabilidade/Cliente.'
       }, { status: 400 })
     }
 
@@ -215,17 +234,36 @@ export async function POST(request: Request) {
 
     const subject = `📦 Fechamento Fiscal (${compFormatada}) - ${nomeEmpresa}`
 
-    const result = await sendEmail({
-      to: emailDestino,
-      subject,
-      html
-    })
+    const enviados: string[] = []
+    const falhas: string[] = []
+    const resultadosApi: any[] = []
+
+    for (const alvo of alvosEmail) {
+      try {
+        const res = await sendEmail({
+          to: alvo.email,
+          subject,
+          html
+        })
+        enviados.push(`${alvo.nome} (${alvo.email})`)
+        resultadosApi.push(res)
+      } catch (errMail: any) {
+        falhas.push(`${alvo.email}: ${errMail?.message || 'Erro'}`)
+      }
+    }
+
+    if (enviados.length === 0) {
+      throw new Error(`Falha no disparo de e-mail: ${falhas.join(' | ')}`)
+    }
 
     return NextResponse.json({
       success: true,
-      message: `Fechamento Fiscal enviado com sucesso para ${emailDestino}!`,
-      destinatario: emailDestino,
-      detalhes: result
+      message: enviados.length === 1
+        ? `Fechamento Fiscal enviado com sucesso para ${enviados[0]}!`
+        : `Fechamento Fiscal enviado com sucesso para ${enviados.length} destinatário(s): ${enviados.join(', ')}!`,
+      destinatarios: enviados,
+      falhas,
+      detalhes: resultadosApi
     })
 
   } catch (err: any) {

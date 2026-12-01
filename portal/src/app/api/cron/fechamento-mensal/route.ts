@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { sendWhatsAppMessage } from '@/utils/whatsapp'
+import { sendEmail } from '@/utils/email'
 import { obterIntervaloMesBrasil } from '@/utils/dateBrasil'
+import { resolverDestinatariosFechamento } from '@/utils/fechamentoContatos'
 
 function formatCurrency(val: number) {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -9,16 +11,23 @@ function formatCurrency(val: number) {
 
 export async function GET(request: Request) {
   const supabase = createAdminClient()
-  const hoje = new Date()
-  const diaHoje = hoje.getDate()
 
-  // Determina a competência a ser fechada (Mês anterior)
-  // Ex: se hoje é dia 05/11/2026, a competência de fechamento é 2026-10
-  const anoAtual = hoje.getFullYear()
-  const mesAtual = hoje.getMonth() // 0-indexed (0 = Jan, 10 = Nov)
+  // Data atual no fuso oficial de Brasília
+  const agoraSpStr = new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' })
+  const agoraSp = new Date(agoraSpStr)
+  const diaHoje = agoraSp.getDate()
+  const hojeDataIso = agoraSp.toISOString().split('T')[0]
+
+  const url = new URL(request.url)
+  const forcar = url.searchParams.get('forcar') === 'true'
+  const clienteIdFiltro = url.searchParams.get('cliente_id')
+
+  // Competência anterior (ex: em 01/12/2026 fecha 11/2026 -> '2026-11')
+  const anoAtual = agoraSp.getFullYear()
+  const mesAtual = agoraSp.getMonth() // 0-indexed (11 = Dez)
 
   let anoComp = anoAtual
-  let mesComp = mesAtual // mês anterior em 1-based (ex: Nov=10, então anterior é 10)
+  let mesComp = mesAtual // mês anterior em 1-based
   if (mesComp === 0) {
     mesComp = 12
     anoComp = anoAtual - 1
@@ -32,87 +41,86 @@ export async function GET(request: Request) {
   const nomeCompetencia = `${nomesMeses[mesComp - 1]} de ${anoComp} (${String(mesComp).padStart(2, '0')}/${anoComp})`
 
   try {
-    // 0. Verifica se o cron de WhatsApp está ativo
+    // 0. Verifica trava global de WhatsApp
     const { data: configGeral } = await supabase
       .from('configuracoes_portal_geral')
       .select('cron_whatsapp_ativo')
       .eq('id', 1)
       .maybeSingle()
 
-    if (configGeral?.cron_whatsapp_ativo === false) {
-      return NextResponse.json({
-        success: true,
-        cron_ativo: false,
-        message: 'Disparos automáticos do Cron estão pausados pelo Administrador.',
-        disparos: []
-      })
-    }
+    const wppGlobalAtivo = configGeral?.cron_whatsapp_ativo !== false
 
-    // 1. Busca todos os agendamentos ativos na tabela 'integracoes'
-    const { data: agendamentos, error: errAgendamentos } = await supabase
-      .from('integracoes')
-      .select('*')
-      .eq('tipo', 'fechamento_agendamento')
+    // 1. Busca todos os clientes ativos, todas as contabilidades e todos os agendamentos manuais
+    let queryClientes = supabase
+      .from('clientes')
+      .select('id, razao_social, nome_fantasia, nome_contato, cnpj, whatsapp, email_fiscal, is_ativo, contabilidade_id, fechamento_usar_contabilidade, fechamento_usar_proprios, contatos_fechamento')
       .eq('is_ativo', true)
 
-    if (errAgendamentos) {
-      throw errAgendamentos
+    if (clienteIdFiltro) {
+      queryClientes = queryClientes.eq('id', clienteIdFiltro)
     }
 
-    if (!agendamentos || agendamentos.length === 0) {
-      return NextResponse.json({
-        message: 'Nenhum agendamento de fechamento automático ativo no sistema.',
-        dia: diaHoje,
-        competencia: competenciaStr
-      })
+    const [clientesRes, contabRes, agendamentosRes, resendRes, logsRes] = await Promise.all([
+      queryClientes,
+      supabase.from('contabilidades').select('id, razao_social, nome_fantasia, nome_responsavel, whatsapp, email_contato, whatsapp_arquivos_fiscais, email_arquivos_fiscais, receber_arquivos_whatsapp, receber_arquivos_email, admin_permite_envio_whatsapp, admin_permite_envio_email, contatos_fechamento'),
+      supabase.from('integracoes').select('*').eq('tipo', 'fechamento_agendamento'),
+      supabase.from('integracoes').select('is_ativo, credenciais').eq('tipo', 'email').eq('provedor', 'resend').maybeSingle(),
+      supabase.from('whatsapp_logs').select('cliente_id, destinatario_numero, status').eq('modelo', 'Fechamento Fiscal Mensal').eq('status', 'sucesso').gte('created_at', `${hojeDataIso}T00:00:00.000Z`)
+    ])
+
+    const clientes = clientesRes.data || []
+    const contabilidadesMap = new Map<string, any>()
+    for (const ct of contabRes.data || []) {
+      contabilidadesMap.set(ct.id, ct)
+    }
+
+    const agendamentosMap = new Map<string, any>()
+    for (const ag of agendamentosRes.data || []) {
+      const cid = ag.provedor || ag.credenciais?.cliente_id
+      if (cid) agendamentosMap.set(cid, ag)
+    }
+
+    const resendAtivo = Boolean(resendRes.data?.is_ativo && resendRes.data?.credenciais?.api_key)
+
+    // Controle anti-duplicidade diário por (cliente_id + telefone)
+    const jaEnviadosHoje = new Set<string>()
+    if (!forcar && logsRes.data) {
+      for (const lg of logsRes.data) {
+        if (lg.cliente_id && lg.destinatario_numero) {
+          jaEnviadosHoje.add(`${lg.cliente_id}__${lg.destinatario_numero.replace(/\D/g, '')}`)
+        }
+      }
     }
 
     const disparosRealizados: any[] = []
-
-    // Intervalo de datas da competência no fuso oficial de Brasília (UTC-3)
     const { startDate: inicioMes, endDate: fimMes } = obterIntervaloMesBrasil(competenciaStr)
 
-    for (const ag of agendamentos) {
-      const cred = ag.credenciais || {}
-      const diaAgendado = Number(cred.dia_mes || 5)
+    for (const cliente of clientes) {
+      const contabilidade = cliente.contabilidade_id ? contabilidadesMap.get(cliente.contabilidade_id) : null
+      const agendamento = agendamentosMap.get(cliente.id)
 
-      // Se o dia agendado não for o dia de hoje, ignora
-      if (diaAgendado !== diaHoje) continue
+      const resolvidos = resolverDestinatariosFechamento({
+        cliente,
+        contabilidade,
+        agendamentoCred: agendamento?.credenciais,
+        agendamentoAtivo: Boolean(agendamento?.is_ativo)
+      })
 
-      const clienteId = ag.provedor || cred.cliente_id
-      if (!clienteId) continue
+      // Filtra destinatários cujo dia_envio bate com o dia de hoje (ou todos se forcar=true)
+      const wppsDoDia = resolvidos.whatsappsUnicos.filter(w => forcar || w.dia_envio === diaHoje)
+      const emailsDoDia = resolvidos.emailsUnicos.filter(e => forcar || e.dia_envio === diaHoje)
 
-      // Busca dados cadastrais do cliente
-      const { data: cliente } = await supabase
-        .from('clientes')
-        .select('id, razao_social, nome_fantasia, cnpj, whatsapp, email_fiscal, is_ativo')
-        .eq('id', clienteId)
-        .single()
-
-      if (!cliente || cliente.is_ativo === false) continue
-
-      const nomeEmpresa = cliente.nome_fantasia || cliente.razao_social
-      const whatsappDestino = (cred.whatsapp || cliente.whatsapp || '').replace(/\D/g, '')
-
-      if (!whatsappDestino) {
-        disparosRealizados.push({
-          cliente: nomeEmpresa,
-          status: 'ignorado',
-          motivo: 'Nenhum número de WhatsApp configurado para envio.'
-        })
+      if (wppsDoDia.length === 0 && emailsDoDia.length === 0) {
         continue
       }
 
-      let phoneWithDdi = whatsappDestino
-      if (!phoneWithDdi.startsWith('55') && (phoneWithDdi.length === 10 || phoneWithDdi.length === 11)) {
-        phoneWithDdi = '55' + phoneWithDdi
-      }
+      const nomeEmpresa = cliente.nome_fantasia || cliente.razao_social
 
-      // Busca dados das notas fiscais da competência
+      // Busca métricas das notas fiscais da competência somente quando há envio para este cliente hoje
       const [resNfce, resNfeSaidas, resNfeEntradas] = await Promise.all([
-        supabase.from('nfce_saidas').select('id, valor').eq('cliente_id', clienteId).gte('data_emissao', inicioMes).lte('data_emissao', fimMes),
-        supabase.from('nfe_saidas').select('id, valor').eq('cliente_id', clienteId).gte('data_emissao', inicioMes).lte('data_emissao', fimMes),
-        supabase.from('nfe_entradas').select('id, valor').eq('cliente_id', clienteId).gte('data_emissao', inicioMes).lte('data_emissao', fimMes)
+        supabase.from('nfce_saidas').select('id, valor').eq('cliente_id', cliente.id).gte('data_emissao', inicioMes).lte('data_emissao', fimMes),
+        supabase.from('nfe_saidas').select('id, valor').eq('cliente_id', cliente.id).gte('data_emissao', inicioMes).lte('data_emissao', fimMes),
+        supabase.from('nfe_entradas').select('id, valor').eq('cliente_id', cliente.id).gte('data_emissao', inicioMes).lte('data_emissao', fimMes)
       ])
 
       const totalNfce = resNfce.data?.length || 0
@@ -127,68 +135,141 @@ export async function GET(request: Request) {
       const totalGeralXmls = totalNfce + totalNfeSaidas + totalNfeEntradas
       const valorTotalMov = valorNfce + valorNfeSaidas + valorNfeEntradas
 
-      // Monta linhas de resumo
       const linhas: string[] = []
-      if (totalNfeEntradas > 0) {
-        linhas.push(`📥 *NF-e Compras (Entradas):* ${totalNfeEntradas} notas (${formatCurrency(valorNfeEntradas)})`)
-      }
-      if (totalNfeSaidas > 0) {
-        linhas.push(`📤 *NF-e Vendas (Saídas Mod 55):* ${totalNfeSaidas} notas (${formatCurrency(valorNfeSaidas)})`)
-      }
-      if (totalNfce > 0) {
-        linhas.push(`📤 *NFC-e Consumidor (Mod 65):* ${totalNfce} notas (${formatCurrency(valorNfce)})`)
-      }
+      if (totalNfeEntradas > 0) linhas.push(`📥 *NF-e Compras (Entradas):* ${totalNfeEntradas} notas (${formatCurrency(valorNfeEntradas)})`)
+      if (totalNfeSaidas > 0) linhas.push(`📤 *NF-e Vendas (Saídas Mod 55):* ${totalNfeSaidas} notas (${formatCurrency(valorNfeSaidas)})`)
+      if (totalNfce > 0) linhas.push(`📤 *NFC-e Consumidor (Mod 65):* ${totalNfce} notas (${formatCurrency(valorNfce)})`)
 
       const demonstrativo = linhas.length > 0 ? linhas.join('\n') : '• Nenhum documento movimentado nesta competência.'
 
-      // Mensagem oficial de envio automático
-      const msg = [
-        `🤖 *FECHAMENTO FISCAL MENSAL AUTOMÁTICO*`,
-        `━━━━━━━━━━━━━━━━━━━━━━━━`,
-        `🏢 *Empresa:* ${nomeEmpresa}`,
-        cliente.cnpj ? `📄 *CNPJ:* ${cliente.cnpj}` : null,
-        `📅 *Competência:* ${nomeCompetencia}`,
-        `━━━━━━━━━━━━━━━━━━━━━━━━`,
-        ``,
-        `📊 *Apuração Consolidada da Competência:*`,
-        demonstrativo,
-        ``,
-        `📁 *Pacote Fiscal do Mês:*`,
-        `• *Total de XMLs Auditados:* ${totalGeralXmls}`,
-        `• *Total Movimentado:* ${formatCurrency(valorTotalMov)}`,
-        ``,
-        `✅ *Automação Ativa:* Pacote fiscal consolidado automaticamente pelo HUB PARATECH todo dia ${diaAgendado}. Acesse o portal para baixar o pacote ZIP completo se desejar.`,
-        ``,
-        `━━━━━━━━━━━━━━━━━━━━━━━━`,
-        `_HUB PARATECH - Automação & Inteligência Fiscal_`
-      ].filter(Boolean).join('\n')
+      // 1. Disparos de WhatsApp para o dia de hoje
+      if (wppGlobalAtivo) {
+        for (const w of wppsDoDia) {
+          const chaveDup = `${cliente.id}__${w.whatsapp}`
+          if (jaEnviadosHoje.has(chaveDup) && !forcar) {
+            disparosRealizados.push({
+              canal: 'whatsapp',
+              cliente: nomeEmpresa,
+              responsavel: w.nome,
+              destino: w.whatsapp,
+              status: 'ja_enviado_hoje'
+            })
+            continue
+          }
 
-      try {
-        await sendWhatsAppMessage({
-          to: phoneWithDdi,
-          message: msg,
-          remetente: 'Robô Automático (Cron)',
-          destinatarioTipo: 'contabilidade',
-          destinatarioNome: cred.nome_contabilidade || `Contabilidade (${nomeEmpresa})`,
-          motivo: `Fechamento Fiscal - ${nomeEmpresa} (${competenciaStr})`,
-          modelo: 'Fechamento Fiscal Mensal',
-          clienteId: cliente.id,
-        })
+          const saudacao = w.nome && w.nome !== nomeEmpresa ? `👤 *A/C:* ${w.nome}\n` : ''
+          const msg = [
+            `🤖 *FECHAMENTO FISCAL MENSAL AUTOMÁTICO*`,
+            `━━━━━━━━━━━━━━━━━━━━━━━━`,
+            `🏢 *Empresa:* ${nomeEmpresa}`,
+            saudacao ? saudacao.trimEnd() : null,
+            cliente.cnpj ? `📄 *CNPJ:* ${cliente.cnpj}` : null,
+            `📅 *Competência:* ${nomeCompetencia}`,
+            `━━━━━━━━━━━━━━━━━━━━━━━━`,
+            ``,
+            `Olá${w.nome && w.nome !== nomeEmpresa ? `, ${w.nome}` : ''}! Segue o resumo fiscal automático da empresa:`,
+            ``,
+            `📊 *Apuração Consolidada da Competência:*`,
+            demonstrativo,
+            ``,
+            `📁 *Pacote Fiscal do Mês:*`,
+            `• *Total de XMLs Auditados:* ${totalGeralXmls}`,
+            `• *Total Movimentado:* ${formatCurrency(valorTotalMov)}`,
+            ``,
+            `✅ *Automação Ativa:* Pacote fiscal consolidado automaticamente pelo HubFiscal todo dia ${w.dia_envio}. Acesse o portal para baixar o pacote ZIP completo.`,
+            ``,
+            `━━━━━━━━━━━━━━━━━━━━━━━━`,
+            `_HubFiscal é um produto Paratech Soluções 🤝 Tecnologia e parceria para manter sua empresa sempre protegida._`
+          ].filter(Boolean).join('\n')
 
-        disparosRealizados.push({
-          cliente: nomeEmpresa,
-          whatsapp: phoneWithDdi,
-          status: 'enviado',
-          xmls: totalGeralXmls,
-          valor: valorTotalMov
-        })
-      } catch (errDisparo: any) {
-        disparosRealizados.push({
-          cliente: nomeEmpresa,
-          whatsapp: phoneWithDdi,
-          status: 'falha',
-          erro: errDisparo.message
-        })
+          try {
+            await sendWhatsAppMessage({
+              to: w.whatsapp,
+              message: msg,
+              remetente: 'Robô Automático (Cron)',
+              destinatarioTipo: w.origem === 'contabilidade' ? 'contabilidade' : 'cliente',
+              destinatarioNome: w.nome || nomeEmpresa,
+              motivo: `Fechamento Fiscal - ${nomeEmpresa} (${competenciaStr})`,
+              modelo: 'Fechamento Fiscal Mensal',
+              clienteId: cliente.id,
+            })
+            jaEnviadosHoje.add(chaveDup)
+
+            disparosRealizados.push({
+              canal: 'whatsapp',
+              origem: w.origem,
+              cliente: nomeEmpresa,
+              responsavel: w.nome,
+              destino: w.whatsapp,
+              status: 'enviado',
+              xmls: totalGeralXmls,
+              valor: valorTotalMov
+            })
+          } catch (errDisparo: any) {
+            disparosRealizados.push({
+              canal: 'whatsapp',
+              origem: w.origem,
+              cliente: nomeEmpresa,
+              responsavel: w.nome,
+              destino: w.whatsapp,
+              status: 'falha',
+              erro: errDisparo.message
+            })
+          }
+        }
+      }
+
+      // 2. Disparos de E-mail (Resend) para o dia de hoje
+      if (resendAtivo && emailsDoDia.length > 0) {
+        const htmlEmail = `
+          <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 620px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+            <div style="background: #0f172a; color: #ffffff; padding: 20px 24px;">
+              <h2 style="margin: 0; font-size: 18px;">📦 Fechamento Fiscal Mensal Automático</h2>
+              <p style="margin: 4px 0 0; font-size: 13px; color: #cbd5e1;">${nomeEmpresa} ${cliente.cnpj ? `• ${cliente.cnpj}` : ''}</p>
+            </div>
+            <div style="padding: 24px;">
+              <p style="font-size: 14px; margin-top: 0;">Competência apurada: <strong>${nomeCompetencia}</strong></p>
+              <ul style="font-size: 14px; line-height: 1.7; padding-left: 18px;">
+                <li><strong>NF-e Compras (Entradas):</strong> ${totalNfeEntradas} notas (${formatCurrency(valorNfeEntradas)})</li>
+                <li><strong>NF-e Vendas (Mod 55):</strong> ${totalNfeSaidas} notas (${formatCurrency(valorNfeSaidas)})</li>
+                <li><strong>NFC-e Consumidor (Mod 65):</strong> ${totalNfce} notas (${formatCurrency(valorNfce)})</li>
+                <li><strong>Total de XMLs Auditados:</strong> ${totalGeralXmls} (${formatCurrency(valorTotalMov)})</li>
+              </ul>
+              <p style="font-size: 13px; color: #475569;">Acesse o portal <strong>Hub Paratech</strong> para baixar o pacote ZIP completo com XMLs e relatórios.</p>
+            </div>
+            <div style="background: #f8fafc; padding: 14px 24px; font-size: 11px; color: #64748b; text-align: center; border-top: 1px solid #e2e8f0;">
+              HubFiscal é um produto Paratech Soluções — Tecnologia e parceria para manter sua empresa sempre protegida.
+            </div>
+          </div>
+        `
+
+        for (const em of emailsDoDia) {
+          try {
+            await sendEmail({
+              to: em.email,
+              subject: `📦 Fechamento Fiscal (${nomeCompetencia}) - ${nomeEmpresa}`,
+              html: htmlEmail
+            })
+            disparosRealizados.push({
+              canal: 'email',
+              origem: em.origem,
+              cliente: nomeEmpresa,
+              responsavel: em.nome,
+              destino: em.email,
+              status: 'enviado'
+            })
+          } catch (errMail: any) {
+            disparosRealizados.push({
+              canal: 'email',
+              origem: em.origem,
+              cliente: nomeEmpresa,
+              responsavel: em.nome,
+              destino: em.email,
+              status: 'falha',
+              erro: errMail.message
+            })
+          }
+        }
       }
     }
 

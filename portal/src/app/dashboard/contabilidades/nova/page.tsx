@@ -8,6 +8,8 @@ import { createClient } from '@/utils/supabase/client'
 import toast from 'react-hot-toast'
 import { limparDocumento, formatarCnpjCpf, validarCnpj, isCnpjAlfanumerico } from '@/utils/cnpjAlfanumerico'
 import { sanitizarNomeArquivoStorage } from '@/utils/storageUtils'
+import ContatosFechamentoInput from '@/components/ContatosFechamentoInput'
+import { ContatoFechamentoContabil } from '@/utils/fechamentoContatos'
 
 export default function NovaContabilidadePage() {
   const router = useRouter()
@@ -30,6 +32,7 @@ export default function NovaContabilidadePage() {
     receber_arquivos_email: false,
     admin_permite_envio_whatsapp: true,
     admin_permite_envio_email: true,
+    contatos_fechamento: [] as ContatoFechamentoContabil[],
     nome_responsavel: '',
     cpf_responsavel: '',
     crc: '',
@@ -171,6 +174,7 @@ export default function NovaContabilidadePage() {
       receber_arquivos_email: Boolean(contabData.receber_arquivos_email),
       admin_permite_envio_whatsapp: Boolean(contabData.admin_permite_envio_whatsapp),
       admin_permite_envio_email: Boolean(contabData.admin_permite_envio_email),
+      contatos_fechamento: contabData.contatos_fechamento || [],
       logo_url: finalLogoUrl,
       login_email: login_email && login_email.trim() !== '' ? login_email.trim().toLowerCase() : null,
       login_senha: login_senha && login_senha.trim() !== '' ? login_senha.trim() : null
@@ -433,6 +437,38 @@ export default function NovaContabilidadePage() {
                 </div>
 
               </div>
+            </div>
+          </div>
+
+          {/* CARD EXCLUSIVO: DESTINATÁRIOS PARA FECHAMENTOS CONTÁBEIS (MÚLTIPLOS) */}
+          <div className="pt-4 border-t border-slate-100">
+            <div className="p-5 bg-gradient-to-br from-indigo-50/80 via-white to-emerald-50/40 border-2 border-indigo-200 rounded-2xl space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-indigo-100">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 bg-indigo-600 text-white rounded-xl shadow-xs">
+                    <FolderArchive size={20} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                      Destinatários para Fechamentos Contábeis
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Cadastre um ou mais responsáveis (Nome, WhatsApp, E-mail e Dia de Envio) para receber os fechamentos mensais das empresas vinculadas a esta contabilidade.
+                    </p>
+                  </div>
+                </div>
+                <span className="text-[10px] uppercase font-black bg-indigo-100 text-indigo-800 px-2.5 py-1 rounded-md border border-indigo-200 self-start sm:self-auto">
+                  Múltiplos Contatos
+                </span>
+              </div>
+
+              <ContatosFechamentoInput
+                value={formData.contatos_fechamento}
+                onChange={novos => setFormData(prev => ({ ...prev, contatos_fechamento: novos }))}
+                tituloLista="Responsáveis Cadastrados na Contabilidade"
+                placeholderNome="Ex: Maria (Depto Fiscal)"
+                corTema="indigo"
+              />
             </div>
           </div>
 

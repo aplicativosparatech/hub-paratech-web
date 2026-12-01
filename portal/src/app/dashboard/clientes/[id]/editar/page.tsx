@@ -23,7 +23,8 @@ import {
   ChevronsDown,
   ChevronsUp,
   Layers,
-  Store
+  Store,
+  Send
 } from 'lucide-react'
 import { createClient } from '@/utils/supabase/client'
 import toast from 'react-hot-toast'
@@ -35,6 +36,8 @@ import { sanitizarNomeArquivoStorage } from '@/utils/storageUtils'
 import { SistemaAutocompleteInput, ERP_PADRAO } from '@/components/SistemaAutocompleteInput'
 import { FormAccordionCard } from '@/components/ui/FormAccordionCard'
 import MultiWhatsAppInput from '@/components/MultiWhatsAppInput'
+import CardEnvioFechamentoCliente from '@/components/CardEnvioFechamentoCliente'
+import { ContatoFechamentoContabil, parseContatosFechamento } from '@/utils/fechamentoContatos'
 
 export default function EditarClientePage() {
   const router = useRouter()
@@ -66,6 +69,7 @@ export default function EditarClientePage() {
     endereco: false,
     cobranca: false,
     contato: false,
+    fechamentoContabil: false,
     fiscal: false,
     certificado: false,
     ia: false,
@@ -82,6 +86,7 @@ export default function EditarClientePage() {
       endereco: true,
       cobranca: true,
       contato: true,
+      fechamentoContabil: true,
       fiscal: true,
       certificado: true,
       ia: true,
@@ -95,6 +100,7 @@ export default function EditarClientePage() {
       endereco: false,
       cobranca: false,
       contato: false,
+      fechamentoContabil: false,
       fiscal: false,
       certificado: false,
       ia: false,
@@ -147,7 +153,10 @@ export default function EditarClientePage() {
     bloquear_recepcao_xml_se_inadimplente: false,
     plano_auditoria_tributaria: false,
     gemini_api_key: '',
-    gemini_modelo: 'gemini-1.5-flash'
+    gemini_modelo: 'gemini-1.5-flash',
+    fechamento_usar_contabilidade: true,
+    fechamento_usar_proprios: false,
+    contatos_fechamento: [] as ContatoFechamentoContabil[]
   })
 
   useEffect(() => {
@@ -169,7 +178,7 @@ export default function EditarClientePage() {
 
       const [clienteRes, contabRes, hubRes, sistemasRes, iaClienteRes] = await Promise.all([
         supabase.from('clientes').select('*').eq('id', params.id).single(),
-        supabase.from('contabilidades').select('id, razao_social'),
+        supabase.from('contabilidades').select('id, razao_social, nome_fantasia, nome_responsavel, whatsapp, email_contato, whatsapp_arquivos_fiscais, email_arquivos_fiscais, receber_arquivos_whatsapp, receber_arquivos_email, admin_permite_envio_whatsapp, admin_permite_envio_email, contatos_fechamento'),
         supabase.from('configuracoes_hub').select('*').eq('cliente_id', params.id).maybeSingle(),
         supabase.from('clientes').select('nome_sistema_utilizado').not('nome_sistema_utilizado', 'is', null),
         supabase.from('integracoes').select('*').eq('provedor', `gemini_${params.id}`).maybeSingle()
@@ -237,7 +246,10 @@ export default function EditarClientePage() {
           bloquear_recepcao_xml_se_inadimplente: Boolean(hubRes.data?.bloquear_recepcao_xml_se_inadimplente),
           plano_auditoria_tributaria: temPlanoIa,
           gemini_api_key: iaCliente?.credenciais?.api_key || '',
-          gemini_modelo: iaCliente?.credenciais?.modelo || 'gemini-1.5-flash'
+          gemini_modelo: iaCliente?.credenciais?.modelo || 'gemini-1.5-flash',
+          fechamento_usar_contabilidade: d.fechamento_usar_contabilidade ?? true,
+          fechamento_usar_proprios: d.fechamento_usar_proprios ?? false,
+          contatos_fechamento: parseContatosFechamento(d.contatos_fechamento)
         })
         if (d.logo_url) setCurrentLogo(d.logo_url)
       }
@@ -642,6 +654,9 @@ export default function EditarClientePage() {
       certificado_url: finalCertUrl,
       logo_url: finalLogoUrl,
       email_fiscal: clienteData.email_fiscal ? clienteData.email_fiscal.trim().toLowerCase() : null,
+      fechamento_usar_contabilidade: Boolean(formData.fechamento_usar_contabilidade),
+      fechamento_usar_proprios: Boolean(formData.fechamento_usar_proprios),
+      contatos_fechamento: formData.contatos_fechamento || [],
       login_email: login_email && login_email.trim() !== '' ? login_email.trim().toLowerCase() : null,
       login_senha: login_senha && login_senha.trim() !== '' ? login_senha.trim() : null
     }
@@ -662,6 +677,58 @@ export default function EditarClientePage() {
       analise_ia_xmls_ativa: Boolean(formData.plano_auditoria_tributaria),
       bloquear_recepcao_xml_se_inadimplente: Boolean(formData.bloquear_recepcao_xml_se_inadimplente)
     })
+
+    // Propagação Bidirecional: Cadastro do Cliente -> Agendamento do Dashboard (integracoes)
+    try {
+      const { data: existingFechamento } = await supabase
+        .from('integracoes')
+        .select('id, is_ativo, credenciais')
+        .eq('tipo', 'fechamento_agendamento')
+        .eq('provedor', String(params.id))
+        .maybeSingle()
+
+      const primeiroProprio = (formData.fechamento_usar_proprios && formData.contatos_fechamento?.length > 0)
+        ? formData.contatos_fechamento[0]
+        : null
+
+      const temDestinatarioAtivo = Boolean(
+        formData.fechamento_usar_contabilidade ||
+        (formData.fechamento_usar_proprios && formData.contatos_fechamento?.length > 0)
+      )
+
+      if (existingFechamento?.id || primeiroProprio) {
+        const credsAtuais = existingFechamento?.credenciais || {}
+        const novaCred = {
+          ...credsAtuais,
+          cliente_id: String(params.id),
+          dia_mes: String(primeiroProprio?.dia_envio || credsAtuais.dia_mes || 5),
+          whatsapp: primeiroProprio ? (primeiroProprio.whatsapp || '') : (formData.fechamento_usar_proprios ? (credsAtuais.whatsapp || '') : ''),
+          email: primeiroProprio ? (primeiroProprio.email || '') : (formData.fechamento_usar_proprios ? (credsAtuais.email || '') : ''),
+          updated_at: new Date().toISOString()
+        }
+
+        if (existingFechamento?.id) {
+          await supabase
+            .from('integracoes')
+            .update({
+              is_ativo: temDestinatarioAtivo ? (existingFechamento.is_ativo || Boolean(primeiroProprio)) : false,
+              credenciais: novaCred,
+              updated_at: new Date().toISOString()
+            })
+            .eq('id', existingFechamento.id)
+        } else if (primeiroProprio) {
+          await supabase.from('integracoes').insert({
+            tipo: 'fechamento_agendamento',
+            provedor: String(params.id),
+            is_ativo: true,
+            credenciais: novaCred,
+            updated_at: new Date().toISOString()
+          })
+        }
+      }
+    } catch (syncErr) {
+      console.warn('Aviso ao sincronizar fechamento com painel do dashboard:', syncErr)
+    }
 
     // Sincronizar API Token do Google Gemini nas integrações para este cliente
     const provKey = `gemini_${params.id}`
@@ -1506,6 +1573,46 @@ export default function EditarClientePage() {
               />
             )}
           </div>
+        </FormAccordionCard>
+
+        {/* CARD: ENVIO DE FECHAMENTOS CONTÁBEIS */}
+        <FormAccordionCard
+          id="fechamentoContabil"
+          title="Envio de Fechamentos Contábeis"
+          subtitle="Defina se os fechamentos vão para os contatos da Contabilidade, contatos próprios deste cliente ou ambos"
+          icon={<Send size={22} />}
+          iconBgColor="bg-indigo-50 text-indigo-600 border border-indigo-100"
+          isOpen={openCards.fechamentoContabil}
+          onToggle={() => toggleCard('fechamentoContabil')}
+          badge={
+            formData.fechamento_usar_contabilidade && formData.fechamento_usar_proprios ? (
+              <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                Contabilidade + Próprios
+              </span>
+            ) : formData.fechamento_usar_contabilidade ? (
+              <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                Via Contabilidade
+              </span>
+            ) : formData.fechamento_usar_proprios ? (
+              <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                Contatos Próprios ({formData.contatos_fechamento.length})
+              </span>
+            ) : (
+              <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-xs font-normal text-slate-400 bg-slate-100">
+                Desativado
+              </span>
+            )
+          }
+        >
+          <CardEnvioFechamentoCliente
+            usarContabilidade={formData.fechamento_usar_contabilidade}
+            onChangeUsarContabilidade={val => setFormData(prev => ({ ...prev, fechamento_usar_contabilidade: val }))}
+            usarProprios={formData.fechamento_usar_proprios}
+            onChangeUsarProprios={val => setFormData(prev => ({ ...prev, fechamento_usar_proprios: val }))}
+            contatosProprios={formData.contatos_fechamento}
+            onChangeContatosProprios={contatos => setFormData(prev => ({ ...prev, contatos_fechamento: contatos }))}
+            contabilidadeSelecionada={contabilidades.find(c => c.id === formData.contabilidade_id)}
+          />
         </FormAccordionCard>
 
         {/* CARD 5: PONTO DE PARTIDA FISCAL & NUMERAÇÃO INICIAL */}
