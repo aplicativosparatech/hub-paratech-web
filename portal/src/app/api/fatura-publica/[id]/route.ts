@@ -26,7 +26,7 @@ export async function GET(
       .from('faturas')
       .select(`
         id, competencia, data_vencimento, valor, valor_original, valor_multa, valor_juros,
-        status, qr_code_payload, payment_url, infinitepay_slug, infinitepay_transaction_nsu, pago_em, created_at,
+        status, qr_code_payload, payment_url, infinitepay_slug, infinitepay_transaction_nsu, data_pagamento, created_at,
         clientes (
           razao_social, nome_fantasia, cnpj, nome_sistema_utilizado
         )
@@ -41,7 +41,7 @@ export async function GET(
     const cliente: any = Array.isArray(fatura.clientes) ? fatura.clientes[0] : fatura.clientes
 
     let statusAtual = fatura.status
-    let pagoEmAtual = fatura.pago_em
+    let pagoEmAtual = fatura.data_pagamento
 
     // Se o cliente retornou da tela de pagamento InfinitePay com transaction_nsu, verifica e confirma na hora
     if (statusAtual === 'pendente' && transactionNsu && (slugParam || fatura.infinitepay_slug)) {
@@ -61,9 +61,17 @@ export async function GET(
             })
             .eq('id', fatura.id)
 
+          const valFat = Number(fatura.valor || 0)
+          const amountPagoNorm =
+            check.paid_amount && check.paid_amount > 0
+              ? valFat > 0 && Math.abs(check.paid_amount / 100 - valFat) < Math.abs(check.paid_amount - valFat)
+                ? check.paid_amount / 100
+                : check.paid_amount
+              : valFat
+
           await confirmarPagamentoFatura(fatura.id, {
             provedor: check.capture_method ? `infinitepay (${check.capture_method})` : 'infinitepay',
-            amountPago: check.paid_amount && check.paid_amount > 0 ? check.paid_amount : Number(fatura.valor),
+            amountPago: amountPagoNorm,
             txid: transactionNsu,
             notificarCliente: true,
             notificarAdmin: true,

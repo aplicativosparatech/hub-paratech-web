@@ -290,8 +290,8 @@ export async function obterOuGerarPixFatura(
       const txid = `FAT${fatura.id.replace(/-/g, '').substring(0, 15).toUpperCase()}`
       qrCodeOficial = gerarPixOficialBacen({
         chavePix: infCfg.chavePix,
-        beneficiarioNome: 'PARATECH SISTEMAS',
-        beneficiarioCidade: 'PARA DE MINAS',
+        beneficiarioNome: infCfg.titularPix || 'PARATECH SISTEMAS',
+        beneficiarioCidade: infCfg.cidadePix || 'PARA DE MINAS',
         valor: valorCobrar,
         txid
       })

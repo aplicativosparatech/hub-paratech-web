@@ -5,6 +5,8 @@ export interface InfinitePayConfig {
   handle: string // InfiniteTag sem o '$'
   apiKey: string
   chavePix: string
+  titularPix: string
+  cidadePix: string
 }
 
 export function isChavePixValidaBacen(val?: string | null): boolean {
@@ -83,7 +85,10 @@ export async function obterCredenciaisInfinitePay(): Promise<InfinitePayConfig> 
     }
   }
 
-  return { is_ativo, handle, apiKey, chavePix }
+  const titularPix = String(creds.titular_pix || creds.beneficiario_nome || '').trim()
+  const cidadePix = String(creds.cidade_pix || creds.beneficiario_cidade || '').trim()
+
+  return { is_ativo, handle, apiKey, chavePix, titularPix, cidadePix }
 }
 
 interface CreatePaymentLinkParams {

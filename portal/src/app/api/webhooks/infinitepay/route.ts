@@ -107,9 +107,13 @@ export async function POST(request: Request) {
     }
 
     // 2. EVENTO: PAGAMENTO CONFIRMADO
+    const isTesteWebhook =
+      String(transactionNsu || '').startsWith('TESTE-WEBHOOK-') ||
+      String(slug || fatura.infinitepay_slug || '').startsWith('teste-')
+
     let verificadoNaApi = false
     let valorVerificado = amount
-    if (transactionNsu && (slug || fatura.infinitepay_slug)) {
+    if (!isTesteWebhook && transactionNsu && (slug || fatura.infinitepay_slug)) {
       const check = await verificarPagamentoInfinitePay({
         orderNsu: String(invoiceId || fatura.id),
         transactionNsu: String(transactionNsu),
@@ -118,7 +122,11 @@ export async function POST(request: Request) {
       if (check.success && check.paid) {
         verificadoNaApi = true
         if (check.paid_amount && check.paid_amount > 0) {
-          valorVerificado = check.paid_amount
+          const valFat = Number(fatura.valor || 0)
+          valorVerificado =
+            valFat > 0 && Math.abs(check.paid_amount / 100 - valFat) < Math.abs(check.paid_amount - valFat)
+              ? check.paid_amount / 100
+              : check.paid_amount
         }
       } else if (check.success && !check.paid && !paidAmountCents) {
         return NextResponse.json({
@@ -140,12 +148,12 @@ export async function POST(request: Request) {
       event === 'success'
 
     if (isPaidEvent) {
-      if (transactionNsu || slug) {
+      if ((transactionNsu || slug) && !String(fatura.infinitepay_slug || '').startsWith('teste-wpp:')) {
         await supabase
           .from('faturas')
           .update({
             ...(transactionNsu ? { infinitepay_transaction_nsu: String(transactionNsu) } : {}),
-            ...(slug ? { infinitepay_slug: String(slug) } : {}),
+            ...(slug && !String(slug).startsWith('teste-') ? { infinitepay_slug: String(slug) } : {}),
           })
           .eq('id', fatura.id)
       }
@@ -154,8 +162,10 @@ export async function POST(request: Request) {
         provedor: captureMethod ? `infinitepay (${captureMethod})` : 'infinitepay',
         amountPago: valorVerificado > 0 ? valorVerificado : Number(fatura.valor),
         txid: txid || undefined,
-        notificarCliente: true,
-        notificarAdmin: true
+        notificarCliente: body.notificar_cliente !== false,
+        notificarAdmin: body.notificar_admin !== false,
+        testWhatsapp: body.test_whatsapp || undefined,
+        testClienteNome: body.test_cliente_nome || undefined,
       })
 
       return NextResponse.json({

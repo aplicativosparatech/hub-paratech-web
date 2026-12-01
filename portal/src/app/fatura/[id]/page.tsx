@@ -17,6 +17,7 @@ import {
   Building2
 } from 'lucide-react'
 import { formatarCnpjCpf } from '@/utils/cnpjAlfanumerico'
+import PixPagoAnimado from '@/components/PixPagoAnimado'
 
 interface FaturaData {
   id: string
@@ -87,10 +88,10 @@ export default function FaturaPublicaPage({ params }: { params: Promise<{ id: st
   useEffect(() => {
     carregarFatura()
 
-    // Polling a cada 6s para atualizar se a fatura foi paga
+    // Polling a cada 3s para exibir a animação de confirmação imediatamente após o pagamento
     const interval = setInterval(() => {
       carregarFatura(true)
-    }, 6000)
+    }, 3000)
 
     return () => clearInterval(interval)
   }, [faturaId])
@@ -309,22 +310,18 @@ export default function FaturaPublicaPage({ params }: { params: Promise<{ id: st
               </div>
             )}
 
-            {/* Banner de Quitação (se já estiver paga) */}
+            {/* Banner de Quitação Animado (se já estiver paga) */}
             {isPago && (
-              <div className="bg-emerald-50 rounded-2xl p-6 border border-emerald-200 text-center">
-                <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto mb-3 shadow-inner">
-                  <CheckCircle2 size={36} />
-                </div>
-                <h3 className="text-xl font-extrabold text-emerald-900">Fatura Quitada com Sucesso!</h3>
-                <p className="text-sm text-emerald-700 mt-1 max-w-md mx-auto">
-                  O pagamento desta fatura foi confirmado. O seu sistema está com a licença ativa e regularizada.
-                </p>
-                {fatura.pago_em && (
-                  <p className="text-xs text-emerald-600 font-mono mt-3">
-                    Confirmado em: {new Date(fatura.pago_em).toLocaleString('pt-BR')}
-                  </p>
-                )}
-              </div>
+              <PixPagoAnimado
+                valorPago={fatura.valor}
+                valorOriginal={fatura.valor_original}
+                valorMulta={fatura.valor_multa}
+                valorJuros={fatura.valor_juros}
+                dataPagamento={fatura.pago_em}
+                dataVencimento={vencimentoFormatado}
+                competencia={fatura.competencia}
+                isTeste={String(fatura.competencia || '').startsWith('TESTE')}
+              />
             )}
           </div>
 

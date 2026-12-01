@@ -125,6 +125,7 @@ export interface SendWhatsAppMessageOptions {
   to: string; // Número com DDD, ex: 5511999999999
   message: string;
   mediaUrl?: string; // URL pública da imagem (ex: QR Code ou logo)
+  semImagem?: boolean; // Quando true, envia somente texto (sem anexar logo padrão)
   remetente?: string; // ex: 'Robô Automático (Cron)', 'Sistema (Webhook)', 'Administrador (Manual)'
   destinatarioTipo?: 'cliente' | 'contabilidade' | 'admin' | 'outro';
   destinatarioNome?: string;
@@ -205,6 +206,7 @@ export async function sendWhatsAppMessage({
   to,
   message,
   mediaUrl,
+  semImagem = false,
   remetente,
   destinatarioTipo = 'cliente',
   destinatarioNome,
@@ -269,9 +271,9 @@ export async function sendWhatsAppMessage({
 
   const { provedor, credenciais } = integracao
 
-  // Obtém a logo oficial da Paratech (Imagem 2) como cabeçalho de todas as mensagens
-  let effectiveMediaUrl = mediaUrl
-  if (!effectiveMediaUrl) {
+  // Obtém a logo oficial da Paratech como cabeçalho quando não for desabilitada via semImagem
+  let effectiveMediaUrl: string | undefined = semImagem ? undefined : mediaUrl
+  if (!semImagem && !effectiveMediaUrl) {
     try {
       const fsMod = require("fs")
       const pathMod = require("path")
@@ -280,10 +282,10 @@ export async function sendWhatsAppMessage({
         const logoBuffer = fsMod.readFileSync(logoPath)
         effectiveMediaUrl = "data:image/png;base64," + logoBuffer.toString("base64")
       } else {
-        effectiveMediaUrl = "https://hub-paratech-web.vercel.app/logo-paratech-whatsapp.png"
+        effectiveMediaUrl = "https://hub.paratechsolucoes.com.br/logo-paratech-whatsapp.png"
       }
     } catch (_) {
-      effectiveMediaUrl = "https://hub-paratech-web.vercel.app/logo-paratech-whatsapp.png"
+      effectiveMediaUrl = "https://hub.paratechsolucoes.com.br/logo-paratech-whatsapp.png"
     }
   }
 

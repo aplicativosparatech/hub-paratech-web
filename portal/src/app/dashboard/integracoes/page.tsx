@@ -1,7 +1,9 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { PlugZap, CreditCard, MessageCircle, Mail, Eye, EyeOff, Save, Send, Calendar, Sliders, Bell, FileText, CheckCircle2, AlertTriangle, Cpu, Sparkles, Bot, ExternalLink, RefreshCw, Check, Copy, ShieldCheck, ShieldAlert, Zap, Server, Database, Building2, Layers, FileSpreadsheet, Code2, ChevronRight, Clock } from 'lucide-react'
+import { PlugZap, CreditCard, MessageCircle, Mail, Eye, EyeOff, Save, Send, Calendar, Sliders, Bell, FileText, CheckCircle2, AlertTriangle, Cpu, Sparkles, Bot, ExternalLink, RefreshCw, Check, Copy, ShieldCheck, ShieldAlert, Zap, Server, Database, Building2, Layers, FileSpreadsheet, Code2, ChevronRight, Clock, QrCode } from 'lucide-react'
+import QRCode from 'qrcode'
+import PixPagoAnimado from '@/components/PixPagoAnimado'
 import toast from 'react-hot-toast'
 import { createClient } from '@/utils/supabase/client'
 import { useTableFeatures } from '@/hooks/useTableFeatures'
@@ -49,6 +51,24 @@ export default function IntegracoesPage() {
     aviso?: string | null
   } | null>(null)
   const [copiouWebhookInf, setCopiouWebhookInf] = useState(false)
+  const [whatsappTestePix, setWhatsappTestePix] = useState('')
+  const [gerandoQrTeste, setGerandoQrTeste] = useState(false)
+  const [disparandoWebhookTeste, setDisparandoWebhookTeste] = useState(false)
+  const [testeQrPix, setTesteQrPix] = useState<{
+    faturaId: string
+    txid: string
+    qrCodePayload: string
+    qrCodeDataUrl: string
+    faturaUrl: string
+    titularUsado: string
+    cidadeUsada: string
+    whatsappTeste: string | null
+    status: string
+    dataPagamento?: string | null
+    valorPago?: number
+    valorOriginal?: number
+    provedor?: string | null
+  } | null>(null)
   const [modalDisparo, setModalDisparo] = useState<{
     isOpen: boolean
     situacao: 'pre_vencimento' | 'no_vencimento' | 'atrasado_tolerancia' | 'bloqueado'
@@ -352,6 +372,126 @@ export default function IntegracoesPage() {
       toast.error(err?.message || 'Erro ao testar InfinitePay', { id: tId })
     } finally {
       setTestandoInfinitePay(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!testeQrPix || testeQrPix.status === 'pago') return
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/gateways/testar-qrcode-pix?fatura_id=${testeQrPix.faturaId}`)
+        const data = await res.json()
+        if (data.success && data.fatura && (data.fatura.status === 'pago' || data.fatura.status === 'paga')) {
+          setTesteQrPix(prev =>
+            prev
+              ? {
+                  ...prev,
+                  status: 'pago',
+                  dataPagamento: data.fatura.data_pagamento,
+                  valorPago: Number(data.fatura.valor ?? 0.1),
+                  valorOriginal: Number(data.fatura.valor_original ?? 0.1),
+                  provedor: data.fatura.provedor_pagamento || 'infinitepay',
+                }
+              : prev
+          )
+          toast.success('Pagamento R$ 0,10 confirmado via webhook!')
+        }
+      } catch {
+        // Silencioso no polling
+      }
+    }, 2500)
+    return () => clearInterval(timer)
+  }, [testeQrPix?.faturaId, testeQrPix?.status])
+
+  const handleGerarQrTeste010 = async () => {
+    const item = getIntegracao('infinitepay')
+    const chavePix = item.credenciais?.chave_pix || item.credenciais?.wallet_id || ''
+    const titularPix = item.credenciais?.titular_pix || ''
+    const cidadePix = item.credenciais?.cidade_pix || ''
+    setGerandoQrTeste(true)
+    const tId = toast.loading('Gerando QR Code Pix de R$ 0,10 para teste...')
+    try {
+      const res = await fetch('/api/gateways/testar-qrcode-pix', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chave_pix: chavePix,
+          titular_pix: titularPix,
+          cidade_pix: cidadePix,
+          whatsapp_teste: whatsappTestePix || adminPhone || '',
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.success) {
+        toast.error(data.error || 'Falha ao gerar QR Code de R$ 0,10.', { id: tId })
+        return
+      }
+      const dataUrl = await QRCode.toDataURL(data.qr_code_payload, {
+        width: 220,
+        margin: 2,
+        color: { dark: '#020617', light: '#ffffff' },
+      })
+      setTesteQrPix({
+        faturaId: data.fatura_id,
+        txid: data.txid,
+        qrCodePayload: data.qr_code_payload,
+        qrCodeDataUrl: dataUrl,
+        faturaUrl: data.fatura_url,
+        titularUsado: data.titular_usado,
+        cidadeUsada: data.cidade_usada,
+        whatsappTeste: data.whatsapp_teste,
+        status: 'pendente',
+        valorOriginal: 0.1,
+        valorPago: 0.1,
+      })
+      toast.success('QR Code de R$ 0,10 gerado! Aguardando validação via webhook.', { id: tId })
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao gerar QR Code teste', { id: tId })
+    } finally {
+      setGerandoQrTeste(false)
+    }
+  }
+
+  const handleSimularWebhookTeste010 = async () => {
+    if (!testeQrPix) return
+    setDisparandoWebhookTeste(true)
+    const tId = toast.loading('Validando pagamento R$ 0,10 via webhook InfinitePay...')
+    try {
+      const res = await fetch('/api/webhooks/infinitepay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          order_nsu: testeQrPix.faturaId,
+          transaction_nsu: `TESTE-WEBHOOK-${Date.now()}`,
+          paid_amount: 10,
+          capture_method: 'pix',
+          txid: testeQrPix.txid,
+          test_whatsapp: whatsappTestePix || testeQrPix.whatsappTeste || adminPhone || undefined,
+          test_cliente_nome: 'Cliente Teste Pix (Validação)',
+        }),
+      })
+      const data = await res.json()
+      if (res.ok && data.success) {
+        setTesteQrPix(prev =>
+          prev
+            ? {
+                ...prev,
+                status: 'pago',
+                dataPagamento: new Date().toISOString(),
+                valorPago: 0.1,
+                valorOriginal: 0.1,
+                provedor: 'infinitepay (pix)',
+              }
+            : prev
+        )
+        toast.success('Webhook validado e confirmações WhatsApp enviadas!', { id: tId })
+      } else {
+        toast.error(data.message || data.error || 'Falha ao processar webhook de teste.', { id: tId })
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao chamar webhook', { id: tId })
+    } finally {
+      setDisparandoWebhookTeste(false)
     }
   }
 
@@ -785,6 +925,35 @@ export default function IntegracoesPage() {
                   </p>
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-700 mb-1">
+                      Titular da Conta Pix (até 25 chars)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={25}
+                      value={infinite.credenciais?.titular_pix ?? ''}
+                      onChange={e => handleCredenciaisBatchChange('infinitepay', { titular_pix: e.target.value })}
+                      className="w-full bg-slate-50 border border-slate-200 px-3.5 py-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm"
+                      placeholder="Ex: PARATECH SOLUCOES"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-700 mb-1">
+                      Cidade do Titular (até 15 chars)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={15}
+                      value={infinite.credenciais?.cidade_pix ?? ''}
+                      onChange={e => handleCredenciaisBatchChange('infinitepay', { cidade_pix: e.target.value })}
+                      className="w-full bg-slate-50 border border-slate-200 px-3.5 py-2 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm"
+                      placeholder="Ex: FOZ DO IGUACU"
+                    />
+                  </div>
+                </div>
+
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <span className="text-xs font-semibold text-slate-700">Webhook de Baixa Automática:</span>
@@ -839,6 +1008,108 @@ export default function IntegracoesPage() {
                       )}
                     </div>
                   )}
+
+                  {/* Teste QR Code Pix R$ 0,10 + Validação por Webhook */}
+                  <div className="mt-2 border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <QrCode size={15} className="text-blue-600" />
+                        Teste Prático: QR Code R$ 0,10 + Webhook + WhatsApp
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        WhatsApp do Cliente Teste (recebe confirmação com logo; se vazio usa Admin)
+                      </label>
+                      <input
+                        type="text"
+                        value={whatsappTestePix}
+                        onChange={e => setWhatsappTestePix(e.target.value)}
+                        className="w-full bg-white border border-slate-200 px-3 py-1.5 rounded-lg text-xs font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                        placeholder={adminPhone || 'Ex: 5537999999999'}
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleGerarQrTeste010}
+                      disabled={gerandoQrTeste}
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition disabled:opacity-60 cursor-pointer"
+                    >
+                      <QrCode size={15} />
+                      {gerandoQrTeste ? 'Gerando QR Code R$ 0,10...' : 'Gerar QR Code R$ 0,10 com Validação de Webhook'}
+                    </button>
+
+                    {testeQrPix && (
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                        {testeQrPix.status === 'pago' ? (
+                          <PixPagoAnimado
+                            valorPago={testeQrPix.valorPago ?? 0.1}
+                            valorOriginal={testeQrPix.valorOriginal ?? 0.1}
+                            dataPagamento={testeQrPix.dataPagamento}
+                            competencia="TESTE-PIX"
+                            provedor={testeQrPix.provedor || 'infinitepay'}
+                            isTeste
+                          />
+                        ) : (
+                          <>
+                            <div className="flex flex-col sm:flex-row items-center gap-4">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={testeQrPix.qrCodeDataUrl}
+                                alt="QR Code Pix R$ 0,10"
+                                className="w-40 h-40 rounded-lg border border-slate-200 p-1.5 bg-white shrink-0"
+                              />
+                              <div className="text-xs space-y-1.5 flex-1 min-w-0">
+                                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[11px]">
+                                  <Clock size={12} className="animate-spin" />
+                                  <span>Aguardando pagamento / webhook...</span>
+                                </div>
+                                <p className="text-slate-700">
+                                  <strong>Valor:</strong> R$ 0,10 • <strong>Titular:</strong> {testeQrPix.titularUsado} ({testeQrPix.cidadeUsada})
+                                </p>
+                                <p className="text-[11px] text-slate-500 break-all font-mono">
+                                  TXID: {testeQrPix.txid}
+                                </p>
+                                <div className="flex flex-wrap gap-2 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(testeQrPix.qrCodePayload)
+                                      toast.success('Pix Copia e Cola de R$ 0,10 copiado!')
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px] cursor-pointer"
+                                  >
+                                    Copiar Pix R$ 0,10
+                                  </button>
+                                  <a
+                                    href={testeQrPix.faturaUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold text-[11px] inline-flex items-center gap-1"
+                                  >
+                                    <span>Abrir Tela do Cliente</span>
+                                    <ExternalLink size={11} />
+                                  </a>
+                                </div>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={handleSimularWebhookTeste010}
+                              disabled={disparandoWebhookTeste}
+                              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition disabled:opacity-60 cursor-pointer"
+                            >
+                              <CheckCircle2 size={15} />
+                              {disparandoWebhookTeste ? 'Validando via Webhook...' : 'Validar Pagamento via Webhook Agora (Testar Fluxo Completo + WhatsApp)'}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

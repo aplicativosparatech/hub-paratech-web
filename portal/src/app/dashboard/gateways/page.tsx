@@ -11,7 +11,16 @@ export default function GatewaysPage() {
   const [gateways, setGateways] = useState<any[]>([])
 
   // Store forms in state
-  const [inf, setInf] = useState({ is_ativo: false, client_id: '', client_secret: '', wallet_id: '', api_key: '', handle: '' })
+  const [inf, setInf] = useState({
+    is_ativo: false,
+    client_id: '',
+    client_secret: '',
+    wallet_id: '',
+    api_key: '',
+    handle: '',
+    titular_pix: '',
+    cidade_pix: '',
+  })
   const [mp, setMp] = useState({ is_ativo: false, api_key: '' })
   const [testandoInf, setTestandoInf] = useState(false)
   const [testeInfRes, setTesteInfRes] = useState<{ ok: boolean; msg: string; url?: string } | null>(null)
@@ -31,6 +40,8 @@ export default function GatewaysPage() {
             ...infinite,
             handle: intInf?.credenciais?.handle || intInf?.credenciais?.infinite_tag || '',
             wallet_id: intInf?.credenciais?.chave_pix || infinite.wallet_id || '',
+            titular_pix: intInf?.credenciais?.titular_pix || '',
+            cidade_pix: intInf?.credenciais?.cidade_pix || '',
           })
         }
         if (mercado) setMp(mercado)
@@ -42,7 +53,7 @@ export default function GatewaysPage() {
 
   const handleSave = async (provedor: string, payload: any) => {
     setSaving(true)
-    const { handle, ...dbPayload } = payload
+    const { handle, titular_pix, cidade_pix, ...dbPayload } = payload
     const { error } = await supabase.from('gateways').update(dbPayload).eq('provedor', provedor)
     if (error) {
       toast.error('Erro ao salvar: ' + error.message)
@@ -57,6 +68,8 @@ export default function GatewaysPage() {
               infinite_tag: handle || '',
               wallet_id: payload.wallet_id || '',
               chave_pix: payload.wallet_id || '',
+              titular_pix: titular_pix || '',
+              cidade_pix: cidade_pix || '',
             }
           : {
               api_key: payload.api_key || payload.client_secret || '',
@@ -149,6 +162,18 @@ export default function GatewaysPage() {
               <input type="text" className="w-full px-4 py-2 rounded-lg border border-slate-200 font-mono text-sm"
                 placeholder="Ex: CNPJ, e-mail, +5537999999999 ou chave aleatória EVP"
                 value={inf.wallet_id || ''} onChange={e => setInf({ ...inf, wallet_id: e.target.value })} />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Titular da Conta Pix (até 25 chars)</label>
+              <input type="text" maxLength={25} className="w-full px-4 py-2 rounded-lg border border-slate-200 text-sm"
+                placeholder="Ex: PARATECH SOLUCOES"
+                value={inf.titular_pix || ''} onChange={e => setInf({ ...inf, titular_pix: e.target.value })} />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Cidade do Titular (até 15 chars)</label>
+              <input type="text" maxLength={15} className="w-full px-4 py-2 rounded-lg border border-slate-200 text-sm"
+                placeholder="Ex: FOZ DO IGUACU"
+                value={inf.cidade_pix || ''} onChange={e => setInf({ ...inf, cidade_pix: e.target.value })} />
             </div>
             {testeInfRes && (
               <div className={`md:col-span-2 rounded-lg p-3 text-xs border ${testeInfRes.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-800'}`}>

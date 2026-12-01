@@ -118,6 +118,11 @@ export async function gerarProximaFaturaAposPagamento(faturaQuitadaId: string) {
     return null
   }
 
+  // Ignora faturas sem cliente vinculado ou criadas apenas para validação/teste
+  if (!fatura.cliente_id || String(fatura.competencia || '').startsWith('TESTE')) {
+    return null
+  }
+
   // 2. Calcula a próxima competência
   const parts = (fatura.competencia || '').split('/')
   if (parts.length !== 2) return null
