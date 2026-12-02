@@ -5,6 +5,8 @@ import { normalizarWhatsappFechamento, resolverDestinatariosFechamento } from '@
 import { gerarZipFechamentoServer, salvarZipFechamentoStorage } from '@/utils/fechamentoZipServer'
 import { gerarNomeZipFechamento } from '@/utils/fechamentoNome'
 
+export const maxDuration = 300
+
 function formatCurrency(val: number) {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 }
@@ -33,6 +35,8 @@ export async function POST(request: Request) {
         competencia: String(form.get('competencia') || '').trim() || undefined,
         whatsapp: String(form.get('whatsapp') || '').trim(),
         usar_cadastrados: String(form.get('usar_cadastrados') || '') === 'true',
+        usar_contabilidade: form.has('usar_contabilidade') ? String(form.get('usar_contabilidade')) === 'true' : undefined,
+        usar_proprios: form.has('usar_proprios') ? String(form.get('usar_proprios')) === 'true' : undefined,
         resumo: safeJson(form.get('resumo_json')),
         empresa: safeJson(form.get('empresa_json')),
       }
@@ -40,7 +44,7 @@ export async function POST(request: Request) {
       body = await request.json()
     }
 
-    const { cliente_id, competencia, whatsapp, usar_cadastrados, resumo, empresa } = body
+    const { cliente_id, competencia, whatsapp, usar_cadastrados, usar_contabilidade, usar_proprios, resumo, empresa } = body
 
     if (!cliente_id && !empresa) {
       return NextResponse.json({ error: 'Identificação da empresa é obrigatória.' }, { status: 400 })
@@ -56,6 +60,8 @@ export async function POST(request: Request) {
 
     const alvosEnvio: Array<{ nome: string; whatsapp: string; tipo: 'cliente' | 'contabilidade' }> = []
     const numerosVistos = new Set<string>()
+    let usarContabEfetivo = typeof usar_contabilidade === 'boolean' ? usar_contabilidade : true
+    let usarPropriosEfetivo = typeof usar_proprios === 'boolean' ? usar_proprios : false
 
     if (cliente_id) {
       const { data: cli } = await supabase
@@ -70,6 +76,9 @@ export async function POST(request: Request) {
         if (!razaoSocialEmpresa) razaoSocialEmpresa = cli.razao_social
         if (!cnpjEmpresa) cnpjEmpresa = cli.cnpj
 
+        usarContabEfetivo = typeof usar_contabilidade === 'boolean' ? usar_contabilidade : (cli.fechamento_usar_contabilidade ?? true)
+        usarPropriosEfetivo = typeof usar_proprios === 'boolean' ? usar_proprios : (cli.fechamento_usar_proprios ?? false)
+
         let contab: any = null
         if (cli.contabilidade_id) {
           const { data: cData } = await supabase
@@ -81,9 +90,18 @@ export async function POST(request: Request) {
         }
 
         // Se pediu para incluir cadastrados OU não informou número específico no input
+        let teveProprioResolvido = false
         if (usar_cadastrados || !numeroInformado) {
-          const resolvidos = resolverDestinatariosFechamento({ cliente: cli, contabilidade: contab })
+          const resolvidos = resolverDestinatariosFechamento({
+            cliente: {
+              ...cli,
+              fechamento_usar_contabilidade: usarContabEfetivo,
+              fechamento_usar_proprios: usarPropriosEfetivo,
+            },
+            contabilidade: contab,
+          })
           for (const w of resolvidos.whatsappsUnicos) {
+            if (w.origem === 'cliente') teveProprioResolvido = true
             if (!numerosVistos.has(w.whatsapp)) {
               numerosVistos.add(w.whatsapp)
               alvosEnvio.push({
@@ -95,8 +113,8 @@ export async function POST(request: Request) {
           }
         }
 
-        // Fallback final: se nenhum cadastrado foi marcado/encontrado e não veio número manual, tenta whatsapp principal do cliente
-        if (alvosEnvio.length === 0 && !numeroInformado && cli.whatsapp) {
+        // Se marcou Contatos Próprios / Diferentes sem lista estruturada e sem número digitado, ou não encontrou nenhum outro alvo, usa WhatsApp do cliente
+        if (cli.whatsapp && !numeroInformado && ((usarPropriosEfetivo && !teveProprioResolvido) || alvosEnvio.length === 0)) {
           const fallbackNum = normalizarWhatsappFechamento(cli.whatsapp)
           if (fallbackNum && !numerosVistos.has(fallbackNum)) {
             numerosVistos.add(fallbackNum)
@@ -110,13 +128,14 @@ export async function POST(request: Request) {
       }
     }
 
-    // Se o administrador digitou explicitamente um número no campo do painel, garante que ele também receba (sem duplicar!)
-    if (numeroInformado && !numerosVistos.has(numeroInformado)) {
+    // Se há número informado no painel e (Contatos Próprios está ativo OU Contabilidade não está ativa OU não veio flag), inclui sem duplicar
+    const incluirManualPainel = typeof usar_proprios !== 'boolean' || usarPropriosEfetivo || !usarContabEfetivo
+    if (numeroInformado && incluirManualPainel && !numerosVistos.has(numeroInformado)) {
       numerosVistos.add(numeroInformado)
       alvosEnvio.unshift({
         nome: nomeEmpresa || 'Responsável',
         whatsapp: numeroInformado,
-        tipo: 'contabilidade'
+        tipo: usarPropriosEfetivo ? 'cliente' : 'contabilidade'
       })
     }
 

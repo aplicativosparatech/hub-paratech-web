@@ -202,7 +202,37 @@ async function saveWhatsAppLog(supabase: any, logData: {
   }
 }
 
-export async function sendWhatsAppMessage({
+const WHATSAPP_INTERVALO_MS = 20_000
+let ultimoEnvioWhatsAppConcluidoMs = 0
+let filaEnvioWhatsApp: Promise<unknown> = Promise.resolve()
+
+/**
+ * Serializa todos os envios de WhatsApp garantindo intervalo mínimo de 20 segundos
+ * entre o término de uma mensagem e o início do próximo disparo.
+ */
+function executarNaFilaWhatsAppComIntervalo<T>(operacao: () => Promise<T>): Promise<T> {
+  const execucao = filaEnvioWhatsApp.then(async () => {
+    const decorrido = Date.now() - ultimoEnvioWhatsAppConcluidoMs
+    if (ultimoEnvioWhatsAppConcluidoMs > 0 && decorrido < WHATSAPP_INTERVALO_MS) {
+      const aguardarMs = WHATSAPP_INTERVALO_MS - decorrido
+      await new Promise(resolve => setTimeout(resolve, aguardarMs))
+    }
+    try {
+      return await operacao()
+    } finally {
+      ultimoEnvioWhatsAppConcluidoMs = Date.now()
+    }
+  })
+
+  filaEnvioWhatsApp = execucao.catch(() => {})
+  return execucao
+}
+
+export async function sendWhatsAppMessage(options: SendWhatsAppMessageOptions) {
+  return executarNaFilaWhatsAppComIntervalo(() => _sendWhatsAppMessageCore(options))
+}
+
+async function _sendWhatsAppMessageCore({
   to,
   message,
   mediaUrl,
@@ -672,7 +702,11 @@ export interface SendWhatsAppDocumentOptions {
 /**
  * Envia um arquivo/documento (ex: pacote .ZIP de fechamento) no WhatsApp via provedor ativo (Evolution API ou Uazapi).
  */
-export async function sendWhatsAppDocument({
+export async function sendWhatsAppDocument(options: SendWhatsAppDocumentOptions) {
+  return executarNaFilaWhatsAppComIntervalo(() => _sendWhatsAppDocumentCore(options))
+}
+
+async function _sendWhatsAppDocumentCore({
   to,
   fileBuffer,
   fileUrl,

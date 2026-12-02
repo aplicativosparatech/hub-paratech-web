@@ -33,6 +33,8 @@ export async function POST(request: Request) {
         competencia: String(form.get('competencia') || '').trim() || undefined,
         email: String(form.get('email') || '').trim(),
         usar_cadastrados: String(form.get('usar_cadastrados') || '') === 'true',
+        usar_contabilidade: form.has('usar_contabilidade') ? String(form.get('usar_contabilidade')) === 'true' : undefined,
+        usar_proprios: form.has('usar_proprios') ? String(form.get('usar_proprios')) === 'true' : undefined,
         resumo: safeJson(form.get('resumo_json')),
         empresa: safeJson(form.get('empresa_json')),
       }
@@ -40,7 +42,7 @@ export async function POST(request: Request) {
       body = await request.json()
     }
 
-    const { cliente_id, competencia, email, usar_cadastrados, resumo, empresa } = body
+    const { cliente_id, competencia, email, usar_cadastrados, usar_contabilidade, usar_proprios, resumo, empresa } = body
 
     if (!cliente_id && !empresa) {
       return NextResponse.json({ error: 'Identificação da empresa é obrigatória.' }, { status: 400 })
@@ -56,6 +58,8 @@ export async function POST(request: Request) {
 
     const alvosEmail: Array<{ nome: string; email: string }> = []
     const emailsVistos = new Set<string>()
+    let usarContabEfetivo = typeof usar_contabilidade === 'boolean' ? usar_contabilidade : true
+    let usarPropriosEfetivo = typeof usar_proprios === 'boolean' ? usar_proprios : false
 
     if (cliente_id) {
       const { data: cli } = await supabase
@@ -70,6 +74,9 @@ export async function POST(request: Request) {
         if (!razaoSocialEmpresa) razaoSocialEmpresa = cli.razao_social
         if (!cnpjEmpresa) cnpjEmpresa = cli.cnpj
 
+        usarContabEfetivo = typeof usar_contabilidade === 'boolean' ? usar_contabilidade : (cli.fechamento_usar_contabilidade ?? true)
+        usarPropriosEfetivo = typeof usar_proprios === 'boolean' ? usar_proprios : (cli.fechamento_usar_proprios ?? false)
+
         let contab: any = null
         if (cli.contabilidade_id) {
           const { data: cData } = await supabase
@@ -81,9 +88,18 @@ export async function POST(request: Request) {
         }
 
         // Resolve via cadastro da Contabilidade e/ou contatos próprios do Cliente
+        let teveProprioEmailResolvido = false
         if (usar_cadastrados || !emailInformado) {
-          const resolvidos = resolverDestinatariosFechamento({ cliente: cli, contabilidade: contab })
+          const resolvidos = resolverDestinatariosFechamento({
+            cliente: {
+              ...cli,
+              fechamento_usar_contabilidade: usarContabEfetivo,
+              fechamento_usar_proprios: usarPropriosEfetivo,
+            },
+            contabilidade: contab,
+          })
           for (const em of resolvidos.emailsUnicos) {
+            if (em.origem === 'cliente') teveProprioEmailResolvido = true
             if (em.email && em.email.includes('@') && !emailsVistos.has(em.email)) {
               emailsVistos.add(em.email)
               alvosEmail.push({ nome: em.nome, email: em.email })
@@ -91,17 +107,20 @@ export async function POST(request: Request) {
           }
         }
 
-        // Fallback para e-mail fiscal do cliente se nada encontrado e nada informado
-        if (alvosEmail.length === 0 && !emailInformado && cli.email_fiscal && cli.email_fiscal.includes('@')) {
+        // Fallback para e-mail fiscal do cliente se marcou próprios sem contatos próprios ou se nada encontrado
+        if (cli.email_fiscal && cli.email_fiscal.includes('@') && !emailInformado && ((usarPropriosEfetivo && !teveProprioEmailResolvido) || alvosEmail.length === 0)) {
           const fallbackEmail = cli.email_fiscal.trim().toLowerCase()
-          emailsVistos.add(fallbackEmail)
-          alvosEmail.push({ nome: cli.nome_contato || nomeEmpresa || 'Responsável', email: fallbackEmail })
+          if (!emailsVistos.has(fallbackEmail)) {
+            emailsVistos.add(fallbackEmail)
+            alvosEmail.push({ nome: cli.nome_contato || nomeEmpresa || 'Responsável', email: fallbackEmail })
+          }
         }
       }
     }
 
-    // Se o administrador informou manualmente um e-mail no campo, inclui sem duplicar
-    if (emailInformado && emailInformado.includes('@') && !emailsVistos.has(emailInformado)) {
+    // Se o administrador informou manualmente um e-mail no campo, inclui sem duplicar quando Contatos Próprios está ativo
+    const incluirEmailManualPainel = typeof usar_proprios !== 'boolean' || usarPropriosEfetivo || !usarContabEfetivo
+    if (emailInformado && emailInformado.includes('@') && incluirEmailManualPainel && !emailsVistos.has(emailInformado)) {
       emailsVistos.add(emailInformado)
       alvosEmail.unshift({ nome: nomeEmpresa || 'Responsável', email: emailInformado })
     }

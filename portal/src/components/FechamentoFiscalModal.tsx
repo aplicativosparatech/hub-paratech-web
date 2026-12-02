@@ -332,12 +332,20 @@ export default function FechamentoFiscalModal({
   // Disparo Imediato via API do WhatsApp (Função 1) - envia Mensagem 1 (Resumo + Logo) e Mensagem 2 (Arquivo .ZIP anexo)
   const handleEnviarWhatsapp = async (resumoParam?: any, empresaParam?: any, zipBlobParam?: Blob | null, zipNameParam?: string) => {
     const destino = (prefs.envioWhatsapp || '').replace(/\D/g, '')
-    const temCadastradosWpp = Boolean(destinatariosCadastrados?.whatsapps && destinatariosCadastrados.whatsapps.length > 0)
+    const temContabWppAtivo = Boolean(
+      usarContabilidadeDash &&
+      destinatariosCadastrados?.contatos_contabilidade?.some(c => Boolean(c.whatsapp))
+    )
+    const temProprioWppAtivo = Boolean(
+      usarPropriosDash &&
+      destinatariosCadastrados?.contatos_proprios?.some(c => Boolean(c.whatsapp))
+    )
+    const podeResolverNoServidor = temContabWppAtivo || temProprioWppAtivo || Boolean(usarPropriosDash)
 
-    if (!destino && !temCadastradosWpp) {
+    if (!destino && !podeResolverNoServidor) {
       setWhatsappStatus({
         tipo: 'erro',
-        texto: 'Por favor, informe o número de WhatsApp ou configure destinatários de fechamento na Contabilidade/Cliente.'
+        texto: 'Por favor, marque ao menos uma opção de destinatário ou informe o número de WhatsApp.'
       })
       return
     }
@@ -355,8 +363,8 @@ export default function FechamentoFiscalModal({
     setWhatsappStatus({
       tipo: 'info',
       texto: zipParaEnvio
-        ? 'Enviando resumo contábil e arquivo ZIP pelo WhatsApp...'
-        : 'Gerando pacote ZIP no servidor e transmitindo pelo WhatsApp...'
+        ? 'Enviando resumo contábil e arquivo ZIP pelo WhatsApp (aguarde 20s entre mensagens)...'
+        : 'Gerando pacote ZIP no servidor e transmitindo pelo WhatsApp (aguarde 20s entre mensagens)...'
     })
 
     try {
@@ -370,6 +378,8 @@ export default function FechamentoFiscalModal({
         form.append('competencia', mesCompetencia)
         form.append('whatsapp', destino)
         form.append('usar_cadastrados', 'true')
+        form.append('usar_contabilidade', String(Boolean(usarContabilidadeDash)))
+        form.append('usar_proprios', String(Boolean(usarPropriosDash)))
         if (resumoPayload) form.append('resumo_json', JSON.stringify(resumoPayload))
         form.append('empresa_json', JSON.stringify(empresaPayload))
         form.append('zip_filename', zipNomeEnvio)
@@ -388,6 +398,8 @@ export default function FechamentoFiscalModal({
             competencia: mesCompetencia,
             whatsapp: destino,
             usar_cadastrados: true,
+            usar_contabilidade: Boolean(usarContabilidadeDash),
+            usar_proprios: Boolean(usarPropriosDash),
             resumo: resumoPayload,
             empresa: empresaPayload
           })
@@ -417,9 +429,17 @@ export default function FechamentoFiscalModal({
   // Disparo de Fechamento via E-mail (Resend) - com arquivo .ZIP anexo
   const handleEnviarEmail = async (resumoParam?: any, empresaParam?: any, zipBlobParam?: Blob | null, zipNameParam?: string) => {
     const destino = (prefs.envioEmail || '').trim()
-    const temCadastradosEmail = Boolean(destinatariosCadastrados?.emails && destinatariosCadastrados.emails.length > 0)
+    const temContabEmailAtivo = Boolean(
+      usarContabilidadeDash &&
+      destinatariosCadastrados?.contatos_contabilidade?.some(c => Boolean(c.email && c.email.includes('@')))
+    )
+    const temProprioEmailAtivo = Boolean(
+      usarPropriosDash &&
+      destinatariosCadastrados?.contatos_proprios?.some(c => Boolean(c.email && c.email.includes('@')))
+    )
+    const podeResolverEmailServidor = temContabEmailAtivo || temProprioEmailAtivo || Boolean(usarPropriosDash)
 
-    if ((!destino || !destino.includes('@')) && !temCadastradosEmail) {
+    if ((!destino || !destino.includes('@')) && !podeResolverEmailServidor) {
       setEmailStatus({
         tipo: 'erro',
         texto: 'Por favor, informe um e-mail de destino ou configure destinatários de fechamento na Contabilidade/Cliente.'
@@ -453,6 +473,8 @@ export default function FechamentoFiscalModal({
         form.append('competencia', mesCompetencia)
         form.append('email', destino)
         form.append('usar_cadastrados', 'true')
+        form.append('usar_contabilidade', String(Boolean(usarContabilidadeDash)))
+        form.append('usar_proprios', String(Boolean(usarPropriosDash)))
         if (resumoPayload) form.append('resumo_json', JSON.stringify(resumoPayload))
         form.append('empresa_json', JSON.stringify(empresaPayload))
         form.append('zip_filename', zipNomeEnvio)
@@ -471,6 +493,8 @@ export default function FechamentoFiscalModal({
             competencia: mesCompetencia,
             email: destino,
             usar_cadastrados: true,
+            usar_contabilidade: Boolean(usarContabilidadeDash),
+            usar_proprios: Boolean(usarPropriosDash),
             resumo: resumoPayload,
             empresa: empresaPayload
           })
@@ -905,8 +929,15 @@ export default function FechamentoFiscalModal({
       const deveEnviarWhatsapp = enviarViaWhatsappDireto || prefs.dispararWhatsappAoGerar
       if (deveEnviarWhatsapp) {
         const temNumeroManual = Boolean((prefs.envioWhatsapp || '').replace(/\D/g, ''))
-        const temNumeroCadastrado = Boolean(destinatariosCadastrados?.whatsapps && destinatariosCadastrados.whatsapps.length > 0)
-        if (temNumeroManual || temNumeroCadastrado) {
+        const temContabWpp = Boolean(
+          usarContabilidadeDash &&
+          destinatariosCadastrados?.contatos_contabilidade?.some(c => Boolean(c.whatsapp))
+        )
+        const temProprioWpp = Boolean(
+          usarPropriosDash &&
+          destinatariosCadastrados?.contatos_proprios?.some(c => Boolean(c.whatsapp))
+        )
+        if (temNumeroManual || temContabWpp || temProprioWpp || usarPropriosDash) {
           await handleEnviarWhatsapp(resumoParaWhatsApp, empresa, zipBlob, nomeZip)
           if (enviarViaWhatsappDireto) {
             setEtapaTexto('Concluído! Pacote ZIP gerado e enviado pelo WhatsApp.')
@@ -924,8 +955,15 @@ export default function FechamentoFiscalModal({
       // Disparo imediato via E-mail ao gerar este fechamento (HTML + ZIP anexo)
       if (!enviarViaWhatsappDireto && prefs.dispararEmailAoGerar) {
         const temEmailManual = Boolean((prefs.envioEmail || '').includes('@'))
-        const temEmailCadastrado = Boolean(destinatariosCadastrados?.emails && destinatariosCadastrados.emails.length > 0)
-        if (temEmailManual || temEmailCadastrado) {
+        const temContabEmail = Boolean(
+          usarContabilidadeDash &&
+          destinatariosCadastrados?.contatos_contabilidade?.some(c => Boolean(c.email && c.email.includes('@')))
+        )
+        const temProprioEmail = Boolean(
+          usarPropriosDash &&
+          destinatariosCadastrados?.contatos_proprios?.some(c => Boolean(c.email && c.email.includes('@')))
+        )
+        if (temEmailManual || temContabEmail || temProprioEmail || usarPropriosDash) {
           await handleEnviarEmail(resumoParaWhatsApp, empresa, zipBlob, nomeZip)
         } else {
           setEmailStatus({
@@ -2073,7 +2111,7 @@ export default function FechamentoFiscalModal({
                 </label>
               </div>
 
-              {/* Prévia dos contatos herdados da Contabilidade quando ativos */}
+              {/* Prévia dos contatos herdados da Contabilidade e Próprios quando ativos */}
               {usarContabilidadeDash && destinatariosCadastrados?.contatos_contabilidade && destinatariosCadastrados.contatos_contabilidade.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {destinatariosCadastrados.contatos_contabilidade.map((cc, idx) => (
@@ -2085,6 +2123,22 @@ export default function FechamentoFiscalModal({
                       {cc.whatsapp ? `• ${formatarWhatsappFechamentoVisual(cc.whatsapp)}` : ''}
                       {cc.email ? `• ${cc.email}` : ''}
                       <span className="text-indigo-600 font-bold">(Dia {cc.dia_envio})</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {usarPropriosDash && destinatariosCadastrados?.contatos_proprios && destinatariosCadastrados.contatos_proprios.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {destinatariosCadastrados.contatos_proprios.map((cp, idx) => (
+                    <span
+                      key={idx}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-900 border border-emerald-200 text-[10px] font-semibold"
+                    >
+                      <strong>{cp.nome}</strong>
+                      {cp.whatsapp ? `• ${formatarWhatsappFechamentoVisual(cp.whatsapp)}` : ''}
+                      {cp.email ? `• ${cp.email}` : ''}
+                      <span className="text-emerald-700 font-bold">(Dia {cp.dia_envio})</span>
                     </span>
                   ))}
                 </div>
@@ -2126,8 +2180,9 @@ export default function FechamentoFiscalModal({
                     placeholder="Ex: 37999998888"
                     value={prefs.envioWhatsapp || ''}
                     onChange={e => {
-                      const clean = e.target.value.replace(/\D/g, '').slice(0, 11)
+                      const clean = e.target.value.replace(/\D/g, '').slice(0, 13)
                       setPrefs(p => ({ ...p, envioWhatsapp: clean }))
+                      if (clean.length >= 10) setUsarPropriosDash(true)
                     }}
                     className="w-full bg-white border border-slate-300 rounded-xl pl-8 pr-3 py-2 text-xs font-mono font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                   />
