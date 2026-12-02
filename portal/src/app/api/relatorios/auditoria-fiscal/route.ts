@@ -3,6 +3,96 @@ import { createAdminClient } from '@/utils/supabase/admin'
 import { isNcmMonofasico } from '@/utils/ncmMonofasicos'
 import { obterIntervaloMesBrasil } from '@/utils/dateBrasil'
 
+function extrairTagNumero(bloco: string, tag: string): number {
+  const m = bloco.match(new RegExp(`<${tag}>\\s*([0-9]+(?:\\.[0-9]+)?)\\s*</${tag}>`, 'i'))
+  return m ? Number(m[1]) || 0 : 0
+}
+
+function extrairTagTexto(bloco: string, tag: string): string {
+  const m = bloco.match(new RegExp(`<${tag}>\\s*([^<]+?)\\s*</${tag}>`, 'i'))
+  return m ? m[1].trim() : ''
+}
+
+const CFOPS_DEVOLUCAO_VENDA = new Set([
+  '1201', '1202', '1203', '1204', '1410', '1411', '1660', '1661', '1662',
+  '2201', '2202', '2203', '2204', '2410', '2411', '2660', '2661', '2662'
+])
+
+function analisarXmlEntradaTributacao(xml: string) {
+  const icmsTotMatch = xml.match(/<ICMSTot>[\s\S]*?<\/ICMSTot>/i)
+  const icmsTotBloco = icmsTotMatch ? icmsTotMatch[0] : ''
+
+  const creditoIcms = extrairTagNumero(icmsTotBloco, 'vICMS')
+  const valorIcmsSt = extrairTagNumero(icmsTotBloco, 'vST')
+  const creditoIpi = extrairTagNumero(icmsTotBloco, 'vIPI')
+  const creditoPis = extrairTagNumero(icmsTotBloco, 'vPIS')
+  const creditoCofins = extrairTagNumero(icmsTotBloco, 'vCOFINS')
+
+  let valorDevolucao = 0
+  let valorMonofasico = 0
+  let valorIcmsStItens = 0
+  let valorInterestadual = 0
+  let possuiCfopDevolucao = false
+
+  const detMatches = [...xml.matchAll(/<det\b[^>]*>([\s\S]*?)<\/det>/gi)]
+  for (const m of detMatches) {
+    const det = m[1]
+    const cfop = extrairTagTexto(det, 'CFOP')
+    const ncm = extrairTagTexto(det, 'NCM')
+    const vProd = extrairTagNumero(det, 'vProd')
+    const vFrete = extrairTagNumero(det, 'vFrete')
+    const vOutro = extrairTagNumero(det, 'vOutro')
+    const vDesc = extrairTagNumero(det, 'vDesc')
+    const vStItem = extrairTagNumero(det, 'vICMSST')
+    const valorLiquidoItem = Math.max(0, vProd + vFrete + vOutro + vStItem - vDesc)
+
+    if (cfop && CFOPS_DEVOLUCAO_VENDA.has(cfop)) {
+      possuiCfopDevolucao = true
+      valorDevolucao += valorLiquidoItem
+      continue
+    }
+
+    if (cfop.startsWith('2')) {
+      valorInterestadual += valorLiquidoItem
+    }
+
+    // PIS / COFINS Monofásico (CST 04 ou 06 ou NCM monofásico)
+    const pisBloco = det.match(/<PIS>[\s\S]*?<\/PIS>/i)?.[0] || ''
+    const cofinsBloco = det.match(/<COFINS>[\s\S]*?<\/COFINS>/i)?.[0] || ''
+    const cstPis = extrairTagTexto(pisBloco, 'CST')
+    const cstCofins = extrairTagTexto(cofinsBloco, 'CST')
+    const ehMonofasico = ['04', '06'].includes(cstPis) || ['04', '06'].includes(cstCofins) || isNcmMonofasico(ncm)
+    if (ehMonofasico) {
+      valorMonofasico += valorLiquidoItem
+    }
+
+    // ICMS-ST retido/cobrado na entrada (CST 10/30/60/70 ou CSOSN 201/202/203/500 ou vICMSST > 0)
+    const icmsBloco = det.match(/<ICMS>[\s\S]*?<\/ICMS>/i)?.[0] || ''
+    const cstIcms = extrairTagTexto(icmsBloco, 'CST')
+    const csosnIcms = extrairTagTexto(icmsBloco, 'CSOSN')
+    if (
+      ['10', '30', '60', '70'].includes(cstIcms) ||
+      ['201', '202', '203', '500'].includes(csosnIcms) ||
+      vStItem > 0
+    ) {
+      valorIcmsStItens += valorLiquidoItem
+    }
+  }
+
+  return {
+    creditoIcms,
+    valorIcmsSt,
+    creditoIpi,
+    creditoPis,
+    creditoCofins,
+    valorDevolucao,
+    valorMonofasico,
+    valorIcmsStItens,
+    valorInterestadual,
+    possuiCfopDevolucao
+  }
+}
+
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url)
@@ -52,9 +142,22 @@ export async function GET(request: Request) {
       return all
     }
 
-    const [nfeSaidas, nfceSaidas] = await Promise.all([
+    // 3.5 Busca NF-e de Entradas (Compras e Devoluções) + DF-e destinadas
+    let queryNfeEntradas = supabase.from('nfe_entradas').select('id, numero, serie, chave, data_emissao, valor, valor_monofasico, cnpj_emitente, emitente_nome, cnpj_divergente, storage_path').eq('cliente_id', clienteId)
+    if (startDate && endDate) {
+      queryNfeEntradas = queryNfeEntradas.gte('data_emissao', startDate).lte('data_emissao', endDate)
+    }
+
+    let queryDfe = supabase.from('dfe_notas_destinadas').select('id, numero, serie, chave, data_emissao, valor, emitente_cnpj, emitente_nome, storage_path, xml_completo, situacao_nfe, competencia').eq('cliente_id', clienteId)
+    if (mesAno && startDate && endDate) {
+      queryDfe = queryDfe.or(`competencia.eq.${mesAno},and(data_emissao.gte.${startDate},data_emissao.lte.${endDate})`)
+    }
+
+    const [nfeSaidas, nfceSaidas, nfeEntradasRaw, dfeNotasRaw] = await Promise.all([
       fetchAllItems(queryNfe),
-      fetchAllItems(queryNfce)
+      fetchAllItems(queryNfce),
+      fetchAllItems(queryNfeEntradas),
+      fetchAllItems(queryDfe)
     ])
 
     // 4. Totais e Consolidação de Faturamento (exclui notas divergentes de outras empresas)
@@ -210,9 +313,121 @@ export async function GET(request: Request) {
     const nfeInutilizadas = inutsFormatadas.filter(i => i.modelo === '55')
     const nfceInutilizadas = inutsFormatadas.filter(i => i.modelo === '65')
 
+    // 8. Consolidação e Auditoria Tributária das Notas de Entrada (Compras, Devoluções, Créditos e Cruzamento ST/Monofásico)
+    const entradasMap = new Map<string, any>()
+    for (const ent of nfeEntradasRaw || []) {
+      if (ent.cnpj_divergente) continue
+      const k = ent.chave || `ent_${ent.id}`
+      entradasMap.set(k, {
+        id: ent.id,
+        numero: ent.numero || 'S/N',
+        serie: ent.serie || '1',
+        chave: ent.chave || '',
+        data_emissao: ent.data_emissao,
+        valor: Number(ent.valor) || 0,
+        valor_monofasico: Number(ent.valor_monofasico) || 0,
+        emitente_nome: ent.emitente_nome || 'Fornecedor',
+        emitente_cnpj: ent.cnpj_emitente || '',
+        storage_path: ent.storage_path || null,
+        xml_completo: null as string | null,
+      })
+    }
+    for (const dfe of dfeNotasRaw || []) {
+      if (dfe.situacao_nfe && String(dfe.situacao_nfe).toLowerCase().includes('cancelad')) continue
+      const k = dfe.chave || `dfe_${dfe.id}`
+      if (!entradasMap.has(k)) {
+        entradasMap.set(k, {
+          id: dfe.id,
+          numero: dfe.numero || 'S/N',
+          serie: dfe.serie || '1',
+          chave: dfe.chave || '',
+          data_emissao: dfe.data_emissao,
+          valor: Number(dfe.valor) || 0,
+          valor_monofasico: 0,
+          emitente_nome: dfe.emitente_nome || 'Fornecedor',
+          emitente_cnpj: dfe.emitente_cnpj || '',
+          storage_path: dfe.storage_path || null,
+          xml_completo: dfe.xml_completo || null,
+        })
+      } else if (dfe.xml_completo && !entradasMap.get(k).xml_completo) {
+        entradasMap.get(k).xml_completo = dfe.xml_completo
+        if (!entradasMap.get(k).storage_path && dfe.storage_path) {
+          entradasMap.get(k).storage_path = dfe.storage_path
+        }
+      }
+    }
+
+    const entradasValidas = Array.from(entradasMap.values())
+    let totalCompras = 0
+    let totalDevolucoesVenda = 0
+    let totalComprasMonofasicas = 0
+    let totalComprasIcmsSt = 0
+    let totalComprasInterestaduais = 0
+    let creditoIcms = 0
+    let creditoIpi = 0
+    let creditoPis = 0
+    let creditoCofins = 0
+    let totalIcmsStEntradas = 0
+    let xmlsEntradasAuditados = 0
+
+    // Limite seguro de 150 XMLs em lote para manter resposta rápida
+    const entradasParaXml = entradasValidas.slice(0, 150)
+    const xmlAnalises = new Map<string, ReturnType<typeof analisarXmlEntradaTributacao>>()
+    const chunkEnt = 15
+    for (let i = 0; i < entradasParaXml.length; i += chunkEnt) {
+      const slice = entradasParaXml.slice(i, i + chunkEnt)
+      await Promise.all(
+        slice.map(async (ent) => {
+          try {
+            let xmlTxt: string | null = ent.xml_completo
+            if (!xmlTxt && ent.storage_path) {
+              const { data: blob } = await supabase.storage.from('xmls').download(ent.storage_path)
+              if (blob) xmlTxt = await blob.text()
+            }
+            if (xmlTxt && xmlTxt.includes('<')) {
+              xmlAnalises.set(ent.chave || ent.id, analisarXmlEntradaTributacao(xmlTxt))
+              xmlsEntradasAuditados++
+            }
+          } catch {
+            // Segue com os demais XMLs
+          }
+        })
+      )
+    }
+
+    for (const ent of entradasValidas) {
+      const valNota = Number(ent.valor || 0)
+      const analise = xmlAnalises.get(ent.chave || ent.id)
+      if (analise) {
+        if (analise.possuiCfopDevolucao) {
+          totalDevolucoesVenda += analise.valorDevolucao > 0 ? analise.valorDevolucao : valNota
+        } else {
+          totalCompras += valNota
+        }
+        totalComprasMonofasicas += analise.valorMonofasico > 0 ? analise.valorMonofasico : Number(ent.valor_monofasico || 0)
+        totalComprasIcmsSt += analise.valorIcmsStItens
+        totalComprasInterestaduais += analise.valorInterestadual
+        creditoIcms += analise.creditoIcms
+        creditoIpi += analise.creditoIpi
+        creditoPis += analise.creditoPis
+        creditoCofins += analise.creditoCofins
+        totalIcmsStEntradas += analise.valorIcmsSt
+        ent.is_devolucao = analise.possuiCfopDevolucao
+        ent.valor_monofasico = analise.valorMonofasico > 0 ? analise.valorMonofasico : ent.valor_monofasico
+      } else {
+        totalCompras += valNota
+        totalComprasMonofasicas += Number(ent.valor_monofasico || 0)
+        ent.is_devolucao = false
+      }
+    }
+
+    const totalTributavelLiquido = Math.max(0, somaGeral - totalDevolucoesVenda)
+
     return NextResponse.json({
       consolidado: {
         total_faturado: Math.round(somaGeral * 100) / 100,
+        total_faturado_liquido: Math.round(totalTributavelLiquido * 100) / 100,
+        total_devolucoes_venda: Math.round(totalDevolucoesVenda * 100) / 100,
         total_monofasico: Math.round(somaMonofasicos * 100) / 100,
         total_geral: Math.round(somaGeral * 100) / 100,
         nfe: {
@@ -228,8 +443,27 @@ export async function GET(request: Request) {
         geral: {
           quantidade_total: nfeValidas.length + nfceValidas.length,
           total_faturado: Math.round(somaGeral * 100) / 100,
+          total_faturado_liquido: Math.round(totalTributavelLiquido * 100) / 100,
+          total_devolucoes_venda: Math.round(totalDevolucoesVenda * 100) / 100,
           total_monofasico: Math.round(somaMonofasicos * 100) / 100,
-          total_tributavel_restante: Math.round((somaGeral - somaMonofasicos) * 100) / 100
+          total_tributavel_restante: Math.round((totalTributavelLiquido - Math.min(totalTributavelLiquido, somaMonofasicos)) * 100) / 100
+        },
+        entradas: {
+          quantidade: entradasValidas.length,
+          xmls_auditados: xmlsEntradasAuditados,
+          total_compras: Math.round(totalCompras * 100) / 100,
+          devolucoes_venda: Math.round(totalDevolucoesVenda * 100) / 100,
+          compras_monofasicas: Math.round(totalComprasMonofasicas * 100) / 100,
+          compras_icms_st: Math.round(totalComprasIcmsSt * 100) / 100,
+          compras_interestaduais: Math.round(totalComprasInterestaduais * 100) / 100,
+          creditos_fiscais: {
+            icms: Math.round(creditoIcms * 100) / 100,
+            icms_st: Math.round(totalIcmsStEntradas * 100) / 100,
+            ipi: Math.round(creditoIpi * 100) / 100,
+            pis: Math.round(creditoPis * 100) / 100,
+            cofins: Math.round(creditoCofins * 100) / 100,
+            total_creditos_normais: Math.round((creditoIcms + creditoIpi + creditoPis + creditoCofins) * 100) / 100
+          }
         }
       },
       formas_pagamento: formasPagamentoConsolidadas,
@@ -270,6 +504,18 @@ export async function GET(request: Request) {
           cstat: n.cstat || '100',
           is_autorizada: n.is_autorizada,
           formas_pagamento: n.formas_pagamento || []
+        })),
+        entradas: entradasValidas.map(ent => ({
+          id: ent.id,
+          numero: ent.numero,
+          serie: ent.serie || '1',
+          chave: ent.chave,
+          data_emissao: ent.data_emissao,
+          valor: Number(ent.valor) || 0,
+          valor_monofasico: Number(ent.valor_monofasico) || 0,
+          emitente_nome: ent.emitente_nome,
+          emitente_cnpj: ent.emitente_cnpj,
+          is_devolucao: Boolean(ent.is_devolucao)
         }))
       }
     })

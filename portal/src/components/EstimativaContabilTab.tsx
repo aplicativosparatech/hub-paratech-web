@@ -15,7 +15,8 @@ import {
   gerarDemonstrativoDasPdf,
   dispararDownloadTexto,
   DadosEmpresaSped,
-  NotaFiscalItemSped
+  NotaFiscalItemSped,
+  ResumoEntradasEstimativa
 } from '@/utils/tributario/estimativaContabilSpedEngine'
 
 interface EstimativaContabilTabProps {
@@ -31,14 +32,21 @@ export default function EstimativaContabilTab({
 }: EstimativaContabilTabProps) {
   const [gerandoArquivo, setGerandoArquivo] = useState<string | null>(null)
 
-  // Extração das notas fiscais e consolidação de faturamento
-  const { notasFormatadas, totalFaturado, totalMonofasico, totalIcmsSt } = useMemo(() => {
+  // Extração das notas fiscais (saídas + entradas) e consolidação de faturamento
+  const { notasFormatadas, totalFaturado, totalMonofasico, totalIcmsSt, entradasResumo } = useMemo(() => {
     if (!auditData) {
-      return { notasFormatadas: [], totalFaturado: 0, totalMonofasico: 0, totalIcmsSt: 0 }
+      return {
+        notasFormatadas: [] as NotaFiscalItemSped[],
+        totalFaturado: 0,
+        totalMonofasico: 0,
+        totalIcmsSt: 0,
+        entradasResumo: undefined as ResumoEntradasEstimativa | undefined
+      }
     }
 
     const nfeList: any[] = auditData.notas_detalhadas?.nfe || []
     const nfceList: any[] = auditData.notas_detalhadas?.nfce || []
+    const entradasList: any[] = auditData.notas_detalhadas?.entradas || []
 
     const formatadas: NotaFiscalItemSped[] = [
       ...nfeList.map((n: any) => ({
@@ -60,11 +68,27 @@ export default function EstimativaContabilTab({
         valor: Number(n.valor || 0),
         valor_monofasico: Number(n.valor_monofasico || 0),
         tipo: 'nfce' as const
+      })),
+      ...entradasList.map((e: any) => ({
+        numero: String(e.numero || ''),
+        serie: String(e.serie || '1'),
+        chave: String(e.chave || ''),
+        data_emissao: e.data_emissao || '',
+        valor: Number(e.valor || 0),
+        valor_monofasico: Number(e.valor_monofasico || 0),
+        tipo: 'nfe_entrada' as const,
+        emitente_nome: e.emitente_nome,
+        emitente_cnpj: e.emitente_cnpj,
+        is_devolucao: Boolean(e.is_devolucao)
       }))
     ]
 
-    const faturadoCalculado = formatadas.reduce((acc, n) => acc + (n.valor || 0), 0)
-    const monofasicoCalculado = formatadas.reduce((acc, n) => acc + (n.valor_monofasico || 0), 0)
+    const faturadoCalculado = formatadas
+      .filter(n => n.tipo !== 'nfe_entrada')
+      .reduce((acc, n) => acc + (n.valor || 0), 0)
+    const monofasicoCalculado = formatadas
+      .filter(n => n.tipo !== 'nfe_entrada')
+      .reduce((acc, n) => acc + (n.valor_monofasico || 0), 0)
 
     const faturado = Number(
       auditData.consolidado?.geral?.total_faturado ??
@@ -79,19 +103,23 @@ export default function EstimativaContabilTab({
     )
     // Se não houver segregação específica de ST no resumo, estimamos ST baseado nas notas de saída
     const icmsSt = monofasico * 0.95 // Bebidas/peças geralmente são simultaneamente ST + Monofásicos
+    const entResumo = auditData.consolidado?.entradas as ResumoEntradasEstimativa | undefined
 
     return {
       notasFormatadas: formatadas,
       totalFaturado: faturado,
       totalMonofasico: monofasico,
-      totalIcmsSt: icmsSt
+      totalIcmsSt: icmsSt,
+      entradasResumo: entResumo
     }
   }, [auditData])
 
-  // Cálculo da Estimativa Contábil
+  // Cálculo da Estimativa Contábil (considerando Saídas + Abatimento de Devoluções nas Entradas)
   const estimativa = useMemo(() => {
-    return calcularEstimativaDasSimples(totalFaturado, totalMonofasico, totalIcmsSt)
-  }, [totalFaturado, totalMonofasico, totalIcmsSt])
+    return calcularEstimativaDasSimples(totalFaturado, totalMonofasico, totalIcmsSt, undefined, entradasResumo)
+  }, [totalFaturado, totalMonofasico, totalIcmsSt, entradasResumo])
+
+  const isRegimeNormal = empresa.regime_tributario === 'lucro_presumido' || empresa.regime_tributario === 'lucro_real'
 
   const formatMoney = (val: number) => {
     return (val || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -243,14 +271,21 @@ export default function EstimativaContabilTab({
         {/* Card 1: Faturamento Bruto (RBM) */}
         <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200">
           <div className="flex items-center justify-between text-slate-500 mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider">Receita Bruta do Mês</span>
+            <span className="text-xs font-bold uppercase tracking-wider">
+              {estimativa.devolucoesVenda > 0 ? 'Receita Líquida (Após Devoluções)' : 'Receita Bruta do Mês'}
+            </span>
             <Receipt size={18} className="text-slate-400" />
           </div>
           <div className="text-2xl font-black text-slate-900">
             R$ {formatMoney(estimativa.rbm)}
           </div>
-          <div className="text-xs text-slate-500 mt-1 flex items-center gap-1">
+          <div className="text-xs text-slate-500 mt-1 flex flex-col gap-0.5">
             <span>Competência: <b>{competencia}</b></span>
+            {estimativa.devolucoesVenda > 0 && (
+              <span className="text-[11px] font-semibold text-emerald-700">
+                Abatido R$ {formatMoney(estimativa.devolucoesVenda)} em devoluções
+              </span>
+            )}
           </div>
         </div>
 
@@ -313,6 +348,95 @@ export default function EstimativaContabilTab({
           </div>
         </div>
       </div>
+
+      {/* AUDITORIA E IMPACTO DAS NOTAS DE ENTRADA (COMPRAS & DF-e) */}
+      {entradasResumo && (
+        <div className="bg-white rounded-2xl border border-indigo-200/80 overflow-hidden shadow-sm">
+          <div className="p-4 sm:p-5 bg-indigo-50/60 border-b border-indigo-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Building className="text-indigo-600" size={18} />
+              <div>
+                <h4 className="font-bold text-slate-800 text-sm">
+                  Auditoria Tributária das Notas de Entrada ({entradasResumo.quantidade} NF-es + DF-e)
+                </h4>
+                <p className="text-xs text-slate-500">
+                  Cruzamento automático de devoluções de venda, mercadorias Monofásicas/ST na compra, interestaduais (DIFAL) e créditos destacados.
+                </p>
+              </div>
+            </div>
+            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-800">
+              {isRegimeNormal ? 'Regime Normal: Créditos Aproveitáveis' : 'Simples Nacional: Segregação & Devoluções'}
+            </span>
+          </div>
+
+          <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+              <span className="text-[11px] font-bold uppercase text-slate-500 block">Compras do Mês</span>
+              <span className="text-lg font-black text-slate-900 mt-0.5 block">
+                R$ {formatMoney(entradasResumo.total_compras)}
+              </span>
+              <span className="text-[11px] text-slate-500">
+                {entradasResumo.xmls_auditados || 0} XML(s) detalhados
+              </span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+              <span className="text-[11px] font-bold uppercase text-emerald-700 block">Devoluções Abatidas (Base DAS)</span>
+              <span className="text-lg font-black text-emerald-900 mt-0.5 block">
+                R$ {formatMoney(entradasResumo.devolucoes_venda)}
+              </span>
+              <span className="text-[11px] text-emerald-700">
+                {estimativa.economiaDevolucoes > 0
+                  ? `Economia est.: R$ ${formatMoney(estimativa.economiaDevolucoes)}`
+                  : 'Nenhuma devolução no período'}
+              </span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200">
+              <span className="text-[11px] font-bold uppercase text-amber-800 block">Monofásico / ST nas Compras</span>
+              <span className="text-lg font-black text-amber-900 mt-0.5 block">
+                R$ {formatMoney(entradasResumo.compras_monofasicas)}
+              </span>
+              <span className="text-[11px] text-amber-800">
+                ICMS-ST entrada: R$ {formatMoney(entradasResumo.compras_icms_st)}
+              </span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200">
+              <span className="text-[11px] font-bold uppercase text-blue-800 block">
+                {isRegimeNormal ? 'Créditos Normais (ICMS/IPI/PIS/COFINS)' : 'Créditos nas NF-es (Informativo)'}
+              </span>
+              <span className="text-lg font-black text-blue-900 mt-0.5 block">
+                R$ {formatMoney(entradasResumo.creditos_fiscais?.total_creditos_normais || 0)}
+              </span>
+              <span className="text-[11px] text-blue-700">
+                ICMS: R$ {formatMoney(entradasResumo.creditos_fiscais?.icms || 0)} • PIS/COF: R$ {formatMoney((entradasResumo.creditos_fiscais?.pis || 0) + (entradasResumo.creditos_fiscais?.cofins || 0))}
+              </span>
+            </div>
+          </div>
+
+          {(entradasResumo.compras_interestaduais > 0 || (entradasResumo.compras_monofasicas > 0 && totalMonofasico === 0)) && (
+            <div className="px-5 pb-5 space-y-2">
+              {entradasResumo.compras_monofasicas > 0 && totalMonofasico === 0 && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                  <AlertCircle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Oportunidade no PDV:</strong> Foram detectados <b>R$ {formatMoney(entradasResumo.compras_monofasicas)}</b> em mercadorias Monofásicas/ST nas notas de compra, porém suas vendas registradas ainda estão sem segregação monofásica. Revise a tributação dos itens no PDV para não pagar DAS em duplicidade.
+                  </span>
+                </div>
+              )}
+              {entradasResumo.compras_interestaduais > 0 && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-start gap-2">
+                  <AlertCircle size={16} className="text-indigo-600 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Compras Interestaduais (CFOP 2.xxx):</strong> Total de <b>R$ {formatMoney(entradasResumo.compras_interestaduais)}</b> adquiridos de fora do estado. Verifique junto à contabilidade eventual cobrança de <b>DIFAL / ICMS Antecipado</b> em guia estadual avulsa (não incluída no DAS).
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* COMPARATIVO DE TRIBUTAÇÃO */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
