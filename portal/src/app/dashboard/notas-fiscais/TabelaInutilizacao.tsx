@@ -5,7 +5,7 @@ import {
   AlertTriangle, CheckCircle2, RefreshCw, Zap, ShieldAlert, 
   Search, Filter, Check, Clock, FileText, ExternalLink, HelpCircle,
   FileCheck, ShieldCheck, ChevronRight, X, Play, CheckSquare, Square,
-  AlertOctagon, ArrowRight, Copy, CheckCheck, Calendar, SlidersHorizontal, Hash
+  AlertOctagon, ArrowRight, Copy, CheckCheck, Calendar, SlidersHorizontal, Hash, PlusCircle
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useNotasFiscaisFilters } from './NotasFiscaisFilterContext'
@@ -143,6 +143,24 @@ export default function TabelaInutilizacao() {
     justificativa: string
   }>({
     open: false,
+    justificativa: 'Erro de comunicacao com os servidores da SEFAZ durante a emissao'
+  })
+
+  const [modalManualInut, setModalManualInut] = useState<{
+    open: boolean
+    modelo: '55' | '65'
+    serie: string
+    ano: string
+    nNFIni: string
+    nNFFin: string
+    justificativa: string
+  }>({
+    open: false,
+    modelo: '65',
+    serie: '1',
+    ano: String(new Date().getFullYear()),
+    nNFIni: '',
+    nNFFin: '',
     justificativa: 'Erro de comunicacao com os servidores da SEFAZ durante a emissao'
   })
 
@@ -1335,6 +1353,26 @@ export default function TabelaInutilizacao() {
             <RefreshCw size={13} className={reconciliandoGaps ? 'animate-spin text-indigo-600' : 'text-indigo-600'} />
             <span>{reconciliandoGaps ? 'Reconciliando...' : 'Reconciliar no PDV'}</span>
           </button>
+
+          {/* Botão de Inutilização Manual / Avulsa (para faixas que não apareceram na detecção automática) */}
+          <button
+            type="button"
+            onClick={() => setModalManualInut({
+              open: true,
+              modelo: filtroModelo === '55' ? '55' : '65',
+              serie: '1',
+              ano: String(new Date().getFullYear()),
+              nNFIni: '',
+              nNFFin: '',
+              justificativa: 'Erro de comunicacao com os servidores da SEFAZ durante a emissao'
+            })}
+            disabled={!clienteAtualId}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold transition shadow-xs disabled:opacity-50 cursor-pointer"
+            title="Digitar manualmente Modelo, Série, Número Inicial, Número Final e Motivo para inutilizar diretamente na SEFAZ"
+          >
+            <PlusCircle size={13} />
+            <span>Inutilizar Faixa Manual</span>
+          </button>
         </div>
       </div>
 
@@ -1876,7 +1914,7 @@ export default function TabelaInutilizacao() {
                       <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
                         <button
                           type="button"
-                          onClick={async () => {
+                          onClick={() => {
                             const gapAlvo = gaps.find(g => g.modelo === item.modelo && g.serie === item.serie && g.nNFIni <= item.nNFIni && g.nNFFin >= item.nNFFin)
                             if (gapAlvo && gapAlvo.status === 'PENDENTE') {
                               setModalInutilizar({
@@ -1885,7 +1923,15 @@ export default function TabelaInutilizacao() {
                                 justificativa: 'Erro de comunicacao com os servidores da SEFAZ durante a emissao'
                               })
                             } else {
-                              await handleDescartarErro(item, true)
+                              setModalManualInut({
+                                open: true,
+                                modelo: item.modelo === '55' ? '55' : '65',
+                                serie: String(item.serie || '1'),
+                                ano: String(new Date(item.dataHora || Date.now()).getFullYear()),
+                                nNFIni: String(item.nNFIni),
+                                nNFFin: String(item.nNFFin),
+                                justificativa: 'Erro de comunicacao com os servidores da SEFAZ durante a emissao'
+                              })
                             }
                           }}
                           className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition"
@@ -2042,6 +2088,205 @@ export default function TabelaInutilizacao() {
           </div>
         </div>
       )}
+
+      {/* Modal de Inutilização Manual / Avulsa (Digitação Livre de Faixa + Motivo) */}
+      {modalManualInut.open && (() => {
+        const iniNum = parseInt(modalManualInut.nNFIni || '0', 10)
+        const finNum = parseInt(modalManualInut.nNFFin || modalManualInut.nNFIni || '0', 10)
+        const anoClean = modalManualInut.ano.replace(/\D/g, '')
+        const anoDoisDigitos = anoClean.length >= 2 ? anoClean.slice(-2) : String(new Date().getFullYear()).slice(-2)
+        const faixaValida = iniNum > 0 && finNum >= iniNum && (finNum - iniNum + 1) <= 10000
+        const qtdFaixa = faixaValida ? (finNum - iniNum + 1) : 0
+        const justValida = modalManualInut.justificativa.trim().length >= 15
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 animate-in fade-in zoom-in duration-200">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
+                <div className="flex items-center gap-2 text-rose-600">
+                  <PlusCircle size={20} />
+                  <h3 className="font-bold text-slate-900 text-base">Inutilizar Faixa Manualmente na SEFAZ</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalManualInut(prev => ({ ...prev, open: false }))}
+                  className="text-slate-400 hover:text-slate-600"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="space-y-4 text-xs text-slate-600">
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Modelo</label>
+                    <select
+                      value={modalManualInut.modelo}
+                      onChange={(e) => setModalManualInut(prev => ({ ...prev, modelo: e.target.value as '55' | '65' }))}
+                      className="w-full border border-slate-300 bg-slate-50 text-slate-800 rounded-xl px-2.5 py-2 text-xs font-bold focus:ring-2 focus:ring-rose-500 outline-none"
+                    >
+                      <option value="65">NFC-e (Mod 65)</option>
+                      <option value="55">NF-e (Mod 55)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Série</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={modalManualInut.serie}
+                      onChange={(e) => setModalManualInut(prev => ({ ...prev, serie: e.target.value.replace(/\D/g, '').slice(0, 3) || '1' }))}
+                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:ring-2 focus:ring-rose-500 outline-none"
+                      placeholder="Ex: 1"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Ano Emissão</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={modalManualInut.ano}
+                      onChange={(e) => setModalManualInut(prev => ({ ...prev, ano: e.target.value.replace(/\D/g, '').slice(0, 4) }))}
+                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-800 focus:ring-2 focus:ring-rose-500 outline-none"
+                      placeholder="Ex: 2026"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Número Inicial *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={modalManualInut.nNFIni}
+                      onChange={(e) => {
+                        const val = e.target.value.replace(/\D/g, '')
+                        setModalManualInut(prev => ({
+                          ...prev,
+                          nNFIni: val,
+                          nNFFin: (!prev.nNFFin || prev.nNFFin === prev.nNFIni) ? val : prev.nNFFin
+                        }))
+                      }}
+                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:ring-2 focus:ring-rose-500 outline-none"
+                      placeholder="Ex: 45116"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Número Final *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={modalManualInut.nNFFin}
+                      onChange={(e) => setModalManualInut(prev => ({ ...prev, nNFFin: e.target.value.replace(/\D/g, '') }))}
+                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:ring-2 focus:ring-rose-500 outline-none"
+                      placeholder="Igual ao inicial se for 1 nota"
+                    />
+                  </div>
+                </div>
+
+                <div className={`px-3 py-2 rounded-xl border text-[11px] font-semibold flex items-center justify-between ${
+                  faixaValida
+                    ? 'bg-slate-50 border-slate-200 text-slate-700'
+                    : 'bg-rose-50 border-rose-200 text-rose-700'
+                }`}>
+                  {faixaValida ? (
+                    <>
+                      <span>Resumo: {modalManualInut.modelo === '55' ? 'NF-e' : 'NFC-e'} Série {modalManualInut.serie} • Nº {iniNum}{iniNum !== finNum ? ` até ${finNum}` : ''}</span>
+                      <span className="font-black text-rose-600">{qtdFaixa} {qtdFaixa === 1 ? 'número' : 'números'}</span>
+                    </>
+                  ) : (
+                    <span>Informe Número Inicial e Número Final válidos (Inicial &le; Final, máximo 10.000 notas).</span>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1 flex items-center justify-between">
+                    <span>Motivo / Justificativa para SEFAZ *</span>
+                    <span className="text-[11px] font-normal text-slate-400">Escolha da lista ou digite abaixo</span>
+                  </label>
+
+                  <div className="mb-2">
+                    <select
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          setModalManualInut(prev => ({ ...prev, justificativa: e.target.value }))
+                        }
+                      }}
+                      className="w-full border border-slate-300 bg-slate-50 text-slate-800 rounded-xl p-2.5 text-xs focus:ring-2 focus:ring-rose-500 outline-none font-medium"
+                      defaultValue=""
+                    >
+                      <option value="" disabled>
+                        ⚡ Escolha uma justificativa aceita pela SEFAZ...
+                      </option>
+                      {JUSTIFICATIVAS_INUTILIZACAO.map((just, idx) => (
+                        <option key={idx} value={just}>
+                          {idx + 1}. {just}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <textarea
+                    rows={3}
+                    value={modalManualInut.justificativa}
+                    onChange={(e) => setModalManualInut(prev => ({ ...prev, justificativa: e.target.value }))}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 text-xs focus:ring-2 focus:ring-rose-500 outline-none"
+                    placeholder="Descreva o motivo da quebra de sequência (mínimo 15 caracteres)..."
+                  />
+
+                  <div className="flex items-center justify-between mt-1">
+                    <span className={`text-[11px] font-medium ${justValida ? 'text-emerald-600' : 'text-red-500'}`}>
+                      {modalManualInut.justificativa.trim().length} / 255 caracteres (mínimo 15)
+                    </span>
+                    {justValida && (
+                      <span className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1">
+                        <Check size={12} /> Tamanho válido para a SEFAZ
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setModalManualInut(prev => ({ ...prev, open: false }))}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={!faixaValida || !justValida || processandoId !== null}
+                  onClick={() => {
+                    const gapManual: GapItem = {
+                      id: `manual_${modalManualInut.modelo}_${modalManualInut.serie}_${iniNum}_${finNum}`,
+                      modelo: modalManualInut.modelo,
+                      serie: modalManualInut.serie || '1',
+                      nNFIni: iniNum,
+                      nNFFin: finNum,
+                      quantidade: qtdFaixa,
+                      ano: anoDoisDigitos,
+                      status: 'PENDENTE',
+                      motivo: 'Inutilização manual avulsa'
+                    }
+                    const justTexto = modalManualInut.justificativa
+                    setModalManualInut(prev => ({ ...prev, open: false }))
+                    handleExecutarInutilizacao(gapManual, justTexto)
+                  }}
+                  className="px-5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-md shadow-rose-600/20 transition disabled:opacity-50"
+                >
+                  Transmitir Inutilização na SEFAZ
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
 
       {/* Modal de Inutilização em Massa (Com Combobox de 30 Justificativas) */}
       {modalMassa.open && (
