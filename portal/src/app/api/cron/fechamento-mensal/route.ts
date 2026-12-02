@@ -151,6 +151,8 @@ export async function GET(request: Request) {
           clienteId: cliente.id,
           competencia: competenciaStr,
           nomeEmpresa,
+          nomeFantasia: cliente.nome_fantasia,
+          razaoSocial: cliente.razao_social,
           cnpjEmpresa: cliente.cnpj || undefined,
         })
         if (zipPkg) {

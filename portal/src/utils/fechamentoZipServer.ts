@@ -1,6 +1,7 @@
 import JSZip from 'jszip'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { obterIntervaloMesBrasil } from '@/utils/dateBrasil'
+import { gerarNomePastaFechamento } from '@/utils/fechamentoNome'
 
 export interface ZipFechamentoServerResult {
   zipBuffer: Buffer
@@ -37,9 +38,11 @@ export async function gerarZipFechamentoServer(params: {
   clienteId: string
   competencia: string // YYYY-MM
   nomeEmpresa?: string
+  nomeFantasia?: string | null
+  razaoSocial?: string | null
   cnpjEmpresa?: string
 }): Promise<ZipFechamentoServerResult | null> {
-  const { clienteId, competencia, nomeEmpresa, cnpjEmpresa } = params
+  const { clienteId, competencia, nomeEmpresa, nomeFantasia, razaoSocial, cnpjEmpresa } = params
   const supabase = createAdminClient()
   const { startDate, endDate } = obterIntervaloMesBrasil(competencia)
 
@@ -77,11 +80,18 @@ export async function gerarZipFechamentoServer(params: {
     return null
   }
 
+  const nomePastaRaiz = gerarNomePastaFechamento({
+    nomeFantasia: nomeFantasia ?? null,
+    razaoSocial: razaoSocial || nomeEmpresa,
+    cnpj: cnpjEmpresa,
+    competencia,
+  })
   const zip = new JSZip()
+  const raiz = zip.folder(nomePastaRaiz) || zip
 
   const baixarParaPasta = async (items: any[], folderName: string) => {
     if (!items || items.length === 0) return 0
-    const folder = zip.folder(folderName)
+    const folder = raiz.folder(folderName)
     if (!folder) return 0
     let baixados = 0
     const chunk = 15
@@ -133,7 +143,7 @@ export async function gerarZipFechamentoServer(params: {
     ...csvLines,
   ].join('\n')
 
-  zip.folder('Relatorios')?.file(`Resumo_Contabil_${competencia}.csv`, '\uFEFF' + csvHeader)
+  raiz.folder('Relatorios')?.file(`Resumo_Contabil_${competencia}.csv`, '\uFEFF' + csvHeader)
 
   const zipBuffer = await zip.generateAsync({
     type: 'nodebuffer',
@@ -141,14 +151,7 @@ export async function gerarZipFechamentoServer(params: {
     compressionOptions: { level: 6 },
   })
 
-  const sanitized = (nomeEmpresa || 'Empresa')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .replace(/_+/g, '_')
-    .slice(0, 28)
-
-  const filename = `Fechamento_${sanitized}_${competencia.replace('-', '_')}.zip`
+  const filename = `${nomePastaRaiz}.zip`
   const sizeMb = (zipBuffer.length / (1024 * 1024)).toFixed(2)
 
   return {
@@ -176,7 +179,12 @@ export async function salvarZipFechamentoStorage(params: {
 }): Promise<string | null> {
   try {
     const supabase = createAdminClient()
-    const storagePath = `fechamentos/${params.clienteId}/${params.competencia}/${params.filename}`
+    const safeKeyName = params.filename
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9._-]+/g, '_')
+      .replace(/_+/g, '_')
+    const storagePath = `fechamentos/${params.clienteId}/${params.competencia}/${safeKeyName}`
 
     const { error: upErr } = await supabase.storage
       .from('xmls')

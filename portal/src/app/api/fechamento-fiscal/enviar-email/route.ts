@@ -3,6 +3,7 @@ import { createAdminClient } from '@/utils/supabase/admin'
 import { sendEmail } from '@/utils/email'
 import { resolverDestinatariosFechamento } from '@/utils/fechamentoContatos'
 import { gerarZipFechamentoServer, salvarZipFechamentoStorage } from '@/utils/fechamentoZipServer'
+import { gerarNomeZipFechamento } from '@/utils/fechamentoNome'
 
 function formatCurrency(val: number) {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -48,6 +49,8 @@ export async function POST(request: Request) {
     const supabase = createAdminClient()
 
     let nomeEmpresa = empresa?.nome_fantasia || empresa?.razao_social
+    let nomeFantasiaEmpresa = empresa?.nome_fantasia || null
+    let razaoSocialEmpresa = empresa?.razao_social || null
     let cnpjEmpresa = empresa?.cnpj
     const emailInformado = (email || '').trim().toLowerCase()
 
@@ -63,6 +66,8 @@ export async function POST(request: Request) {
 
       if (cli) {
         if (!nomeEmpresa) nomeEmpresa = cli.nome_fantasia || cli.razao_social
+        if (!nomeFantasiaEmpresa) nomeFantasiaEmpresa = cli.nome_fantasia
+        if (!razaoSocialEmpresa) razaoSocialEmpresa = cli.razao_social
         if (!cnpjEmpresa) cnpjEmpresa = cli.cnpj
 
         let contab: any = null
@@ -129,6 +134,8 @@ export async function POST(request: Request) {
           clienteId: cliente_id,
           competencia: compChave,
           nomeEmpresa: nomeEmpresa || 'Empresa',
+          nomeFantasia: nomeFantasiaEmpresa,
+          razaoSocial: razaoSocialEmpresa,
           cnpjEmpresa,
         })
         if (zipServer) {
@@ -143,8 +150,12 @@ export async function POST(request: Request) {
     let zipSignedUrl: string | null = null
     if (zipBuffer && cliente_id) {
       if (!zipFilename) {
-        const sanitized = (nomeEmpresa || 'Empresa').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28)
-        zipFilename = `Fechamento_${sanitized}_${compChave.replace('-', '_')}.zip`
+        zipFilename = gerarNomeZipFechamento({
+          nomeFantasia: nomeFantasiaEmpresa,
+          razaoSocial: razaoSocialEmpresa || nomeEmpresa,
+          cnpj: cnpjEmpresa,
+          competencia: compChave,
+        })
       }
       zipSignedUrl = await salvarZipFechamentoStorage({
         clienteId: cliente_id,

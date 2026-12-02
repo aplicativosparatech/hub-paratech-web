@@ -11,6 +11,7 @@ import {
 import Link from 'next/link'
 import { createClient } from '@/utils/supabase/client'
 import { formatarWhatsappFechamentoVisual } from '@/utils/fechamentoContatos'
+import { gerarNomeZipFechamento } from '@/utils/fechamentoNome'
 import { 
   FechamentoPreferencias, 
   PREFERENCIAS_FECHAMENTO_PADRAO,
@@ -342,7 +343,13 @@ export default function FechamentoFiscalModal({
     }
 
     const zipParaEnvio = zipBlobParam || lastZipBlobRef.current
-    const zipNomeEnvio = zipNameParam || lastZipNameRef.current || `Fechamento_${mesCompetencia.replace('-', '_')}.zip`
+    const empFallback = empresaParam || dadosEmpresaEnvio
+    const zipNomeEnvio = zipNameParam || lastZipNameRef.current || gerarNomeZipFechamento({
+      nomeFantasia: empFallback?.nome_fantasia,
+      razaoSocial: empFallback?.razao_social || clienteNome,
+      cnpj: empFallback?.cnpj,
+      competencia: mesCompetencia
+    })
 
     setEnviandoWhatsapp(true)
     setWhatsappStatus({
@@ -421,7 +428,13 @@ export default function FechamentoFiscalModal({
     }
 
     const zipParaEnvio = zipBlobParam || lastZipBlobRef.current
-    const zipNomeEnvio = zipNameParam || lastZipNameRef.current || `Fechamento_${mesCompetencia.replace('-', '_')}.zip`
+    const empFallback = empresaParam || dadosEmpresaEnvio
+    const zipNomeEnvio = zipNameParam || lastZipNameRef.current || gerarNomeZipFechamento({
+      nomeFantasia: empFallback?.nome_fantasia,
+      razaoSocial: empFallback?.razao_social || clienteNome,
+      cnpj: empFallback?.cnpj,
+      competencia: mesCompetencia
+    })
 
     setEnviandoEmail(true)
     setEmailStatus({
@@ -859,22 +872,33 @@ export default function FechamentoFiscalModal({
       setDadosResumoEnvio(resumoParaWhatsApp)
       setDadosEmpresaEnvio(empresa)
 
-      // Inicia o download do arquivo ZIP no navegador e armazena em memória para envio anexo
-      const link = document.createElement('a')
-      const sanitizedName = (empresa.razao_social || 'Cliente').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 25)
-      const nomeZip = `Fechamento_${sanitizedName}_${mesCompetencia.replace('-', '_')}.zip`
+      // Monta o nome padronizado do ZIP e armazena em memória para download/envio anexo
+      const nomeZip = gerarNomeZipFechamento({
+        nomeFantasia: empresa?.nome_fantasia,
+        razaoSocial: empresa?.razao_social,
+        cnpj: empresa?.cnpj,
+        competencia: mesCompetencia
+      })
 
       lastZipBlobRef.current = zipBlob
       lastZipNameRef.current = nomeZip
 
-      link.href = URL.createObjectURL(zipBlob)
-      link.download = nomeZip
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
+      // Apenas baixa o ZIP no navegador quando NÃO foi acionado pelo botão direto "Gerar ZIP e Enviar"
+      if (!enviarViaWhatsappDireto) {
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(zipBlob)
+        link.download = nomeZip
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+      }
 
       setProgressoPct(100)
-      setEtapaTexto('Concluído com Sucesso! Pacote ZIP transferido.')
+      setEtapaTexto(
+        enviarViaWhatsappDireto
+          ? 'Pacote ZIP gerado! Enviando para o WhatsApp...'
+          : 'Concluído com Sucesso! Pacote ZIP transferido.'
+      )
       setConcluido(true)
 
       // Disparo imediato via WhatsApp ao gerar este fechamento (Resumo + ZIP em 2 mensagens)
@@ -884,6 +908,9 @@ export default function FechamentoFiscalModal({
         const temNumeroCadastrado = Boolean(destinatariosCadastrados?.whatsapps && destinatariosCadastrados.whatsapps.length > 0)
         if (temNumeroManual || temNumeroCadastrado) {
           await handleEnviarWhatsapp(resumoParaWhatsApp, empresa, zipBlob, nomeZip)
+          if (enviarViaWhatsappDireto) {
+            setEtapaTexto('Concluído! Pacote ZIP gerado e enviado pelo WhatsApp.')
+          }
         } else {
           setWhatsappStatus({
             tipo: 'erro',
@@ -895,7 +922,7 @@ export default function FechamentoFiscalModal({
       }
 
       // Disparo imediato via E-mail ao gerar este fechamento (HTML + ZIP anexo)
-      if (prefs.dispararEmailAoGerar) {
+      if (!enviarViaWhatsappDireto && prefs.dispararEmailAoGerar) {
         const temEmailManual = Boolean((prefs.envioEmail || '').includes('@'))
         const temEmailCadastrado = Boolean(destinatariosCadastrados?.emails && destinatariosCadastrados.emails.length > 0)
         if (temEmailManual || temEmailCadastrado) {

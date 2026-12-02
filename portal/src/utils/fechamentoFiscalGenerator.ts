@@ -4,6 +4,7 @@ import autoTable from 'jspdf-autotable'
 import JSZip from 'jszip'
 import { isNcmMonofasico, formatarNcm, identificarDescricaoNcm } from '@/utils/ncmMonofasicos'
 import { FUSO_BRASIL, parseDateUtc } from '@/utils/dateBrasil'
+import { gerarNomePastaFechamento } from '@/utils/fechamentoNome'
 
 export interface DadosEmpresaFechamento {
   razao_social: string
@@ -2232,6 +2233,14 @@ export async function montarPacoteFechamentoZip(params: {
 
   onProgresso?.('Organizando pastas e documentos fiscais...', 80)
 
+  const nomePastaRaiz = gerarNomePastaFechamento({
+    nomeFantasia: empresa?.nome_fantasia,
+    razaoSocial: empresa?.razao_social,
+    cnpj: empresa?.cnpj,
+    competencia
+  })
+  const raiz = zip.folder(nomePastaRaiz) || zip
+
   // Pastas de modalidades - SÓ CRIA SE EXISTIREM XMLs
   let folderNfeEntrada: JSZip | null = null
   let folderNfseEntrada: JSZip | null = null
@@ -2240,35 +2249,35 @@ export async function montarPacoteFechamentoZip(params: {
   let folderNfceSaida: JSZip | null = null
 
   if (xmlsPorModalidade.nfe_entradas.length > 0) {
-    folderNfeEntrada = zip.folder('NFE_Entradas')
+    folderNfeEntrada = raiz.folder('NFE_Entradas')
     xmlsPorModalidade.nfe_entradas.forEach(x => {
       folderNfeEntrada?.file(x.nome, x.buffer)
     })
   }
 
   if (xmlsPorModalidade.nfse_entradas.length > 0) {
-    folderNfseEntrada = zip.folder('NFSE_Entradas')
+    folderNfseEntrada = raiz.folder('NFSE_Entradas')
     xmlsPorModalidade.nfse_entradas.forEach(x => {
       folderNfseEntrada?.file(x.nome, x.buffer)
     })
   }
 
   if (xmlsPorModalidade.nfe_saidas.length > 0) {
-    folderNfeSaida = zip.folder('NFE_Saidas')
+    folderNfeSaida = raiz.folder('NFE_Saidas')
     xmlsPorModalidade.nfe_saidas.forEach(x => {
       folderNfeSaida?.file(x.nome, x.buffer)
     })
   }
 
   if (xmlsPorModalidade.nfse_saidas.length > 0) {
-    folderNfseSaida = zip.folder('NFSE_Saidas')
+    folderNfseSaida = raiz.folder('NFSE_Saidas')
     xmlsPorModalidade.nfse_saidas.forEach(x => {
       folderNfseSaida?.file(x.nome, x.buffer)
     })
   }
 
   if (xmlsPorModalidade.nfce_saidas.length > 0) {
-    folderNfceSaida = zip.folder('NFCE_Saidas')
+    folderNfceSaida = raiz.folder('NFCE_Saidas')
     xmlsPorModalidade.nfce_saidas.forEach(x => {
       folderNfceSaida?.file(x.nome, x.buffer)
     })
@@ -2278,7 +2287,7 @@ export async function montarPacoteFechamentoZip(params: {
   if (localRelatorios === 'pasta_relatorios') {
     // Salva tudo na pasta Relatorios/
     if (relatoriosGerados.length > 0) {
-      const folderRelatorios = zip.folder('Relatorios')
+      const folderRelatorios = raiz.folder('Relatorios')
       relatoriosGerados.forEach(r => {
         folderRelatorios?.file(r.nomeArquivo, r.buffer)
       })
@@ -2291,18 +2300,18 @@ export async function montarPacoteFechamentoZip(params: {
     relatoriosGerados.forEach(r => {
       let targetFolder: JSZip | null = null
       if (r.modalidade === 'NFE_Entradas') {
-        targetFolder = folderNfeEntrada || (folderFallback ??= zip.folder('Relatorios'))
+        targetFolder = folderNfeEntrada || (folderFallback ??= raiz.folder('Relatorios'))
       } else if (r.modalidade === 'NFSE_Entradas') {
-        targetFolder = folderNfseEntrada || (folderFallback ??= zip.folder('Relatorios'))
+        targetFolder = folderNfseEntrada || (folderFallback ??= raiz.folder('Relatorios'))
       } else if (r.modalidade === 'NFE_Saidas') {
-        targetFolder = folderNfeSaida || (folderFallback ??= zip.folder('Relatorios'))
+        targetFolder = folderNfeSaida || (folderFallback ??= raiz.folder('Relatorios'))
       } else if (r.modalidade === 'NFSE_Saidas') {
-        targetFolder = folderNfseSaida || (folderFallback ??= zip.folder('Relatorios'))
+        targetFolder = folderNfseSaida || (folderFallback ??= raiz.folder('Relatorios'))
       } else if (r.modalidade === 'NFCE_Saidas') {
-        targetFolder = folderNfceSaida || (folderFallback ??= zip.folder('Relatorios'))
+        targetFolder = folderNfceSaida || (folderFallback ??= raiz.folder('Relatorios'))
       } else {
         // Monofásicos ou outros relatórios
-        targetFolder = folderNfceSaida || folderNfeSaida || (folderFallback ??= zip.folder('Relatorios'))
+        targetFolder = folderNfceSaida || folderNfeSaida || (folderFallback ??= raiz.folder('Relatorios'))
       }
       targetFolder?.file(r.nomeArquivo, r.buffer)
     })
