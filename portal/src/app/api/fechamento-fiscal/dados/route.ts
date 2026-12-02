@@ -9,16 +9,60 @@ function isMonofasicoNcmOrCst(xml: string): boolean {
   return ncms.some(ncm => monofasicoPrefixes.some(p => ncm.startsWith(p)))
 }
 
+function normalizarModeloInut(modelo?: string | null): '55' | '65' | '' {
+  const m = String(modelo || '').toUpperCase().trim()
+  if (m === '55' || m.includes('NF-E') || m === 'NFE') return '55'
+  if (m === '65' || m.includes('NFC-E') || m === 'NFCE') return '65'
+  return ''
+}
+
+function subtrairFaixasInutilizadas(
+  de: number,
+  ate: number,
+  faixas: Array<{ ini: number; fim: number }>
+): Array<{ ini: number; fim: number }> {
+  let restantes: Array<{ ini: number; fim: number }> = [{ ini: de, fim: ate }]
+  for (const f of faixas) {
+    const next: Array<{ ini: number; fim: number }> = []
+    for (const r of restantes) {
+      if (f.fim < r.ini || f.ini > r.fim) {
+        next.push(r)
+      } else {
+        if (f.ini > r.ini) next.push({ ini: r.ini, fim: f.ini - 1 })
+        if (f.fim < r.fim) next.push({ ini: f.fim + 1, fim: r.fim })
+      }
+    }
+    restantes = next
+    if (restantes.length === 0) break
+  }
+  return restantes
+}
+
 function detectarQuebrasFechamento(
   notas: Array<{ numero: string | null; serie?: string | null; chave?: string | null }>,
   modeloRotulo: string,
-  numInicialMinimo: number = 1
+  numInicialMinimo: number = 1,
+  inutilizacoesHomologadas: Array<{ modelo?: string | null; serie?: string | null; numero_inicial?: number | null; numero_final?: number | null; status_sefaz?: string | null }> = [],
+  codigoModeloAlvo?: '55' | '65'
 ) {
+  const faixasInutPorSerie = new Map<string, Array<{ ini: number; fim: number }>>()
+  for (const inut of inutilizacoesHomologadas || []) {
+    if (!['102', '204', '563'].includes(String(inut.status_sefaz || '').trim())) continue
+    if (codigoModeloAlvo && normalizarModeloInut(inut.modelo) !== codigoModeloAlvo) continue
+    const ini = Number(inut.numero_inicial)
+    const fim = Number(inut.numero_final ?? inut.numero_inicial)
+    if (!ini || isNaN(ini) || !fim || isNaN(fim)) continue
+    const serieInut = String(parseInt(String(inut.serie || '1'), 10) || 1)
+    const lista = faixasInutPorSerie.get(serieInut) || []
+    lista.push({ ini: Math.min(ini, fim), fim: Math.max(ini, fim) })
+    faixasInutPorSerie.set(serieInut, lista)
+  }
+
   const grupos = new Map<string, number[]>()
 
   for (const n of notas) {
     let num: number | null = null
-    let serie = n.serie || '1'
+    let serie = n.serie ? String(parseInt(String(n.serie), 10) || 1) : '1'
 
     if (n.chave && n.chave.length === 44) {
       serie = String(parseInt(n.chave.substring(22, 25), 10) || 1)
@@ -46,19 +90,24 @@ function detectarQuebrasFechamento(
 
   grupos.forEach((numeros, serie) => {
     const ordenados = [...new Set(numeros)].sort((a, b) => a - b)
+    const faixasInutSerie = faixasInutPorSerie.get(serie) || []
     for (let i = 0; i < ordenados.length - 1; i++) {
       const atual = ordenados[i]
       const prox = ordenados[i + 1]
       if (prox > atual + 1) {
-        quebras.push({
-          modelo: modeloRotulo,
-          serie,
-          esperado_de: atual + 1,
-          esperado_ate: prox - 1,
-          quantidade_faltante: prox - atual - 1,
-          anterior_emitido: atual,
-          posterior_emitido: prox
-        })
+        // Desconta números que já foram inutilizados oficialmente na SEFAZ (status 102, 204 ou 563)
+        const pendentes = subtrairFaixasInutilizadas(atual + 1, prox - 1, faixasInutSerie)
+        for (const seg of pendentes) {
+          quebras.push({
+            modelo: modeloRotulo,
+            serie,
+            esperado_de: seg.ini,
+            esperado_ate: seg.fim,
+            quantidade_faltante: seg.fim - seg.ini + 1,
+            anterior_emitido: atual,
+            posterior_emitido: prox
+          })
+        }
       }
     }
   })
@@ -131,11 +180,12 @@ export async function GET(request: Request) {
       const totalNfseEntradas = 0
       const totalNfseSaidas = 0
 
-      // Detecção de Quebras na competência
+      // Detecção de Quebras na competência (descontando faixas já inutilizadas na SEFAZ)
       const numIniNfce = cliente.numero_inicial_nfce || 1
       const numIniNfe = cliente.numero_inicial_nfe || 1
-      const quebrasNfce = detectarQuebrasFechamento(notasNfceNums.data || [], 'NFC-e (Mod 65)', numIniNfce)
-      const quebrasNfe = detectarQuebrasFechamento(notasNfeNums.data || [], 'NF-e (Mod 55)', numIniNfe)
+      const inutsHomologadas = resInuts.data || []
+      const quebrasNfce = detectarQuebrasFechamento(notasNfceNums.data || [], 'NFC-e (Mod 65)', numIniNfce, inutsHomologadas, '65')
+      const quebrasNfe = detectarQuebrasFechamento(notasNfeNums.data || [], 'NF-e (Mod 55)', numIniNfe, inutsHomologadas, '55')
       const totalQuebras = quebrasNfce.length + quebrasNfe.length
 
       // Detecção de Inutilizações na competência
@@ -416,8 +466,8 @@ export async function GET(request: Request) {
 
     const numIniNfce = cliente.numero_inicial_nfce || 1
     const numIniNfe = cliente.numero_inicial_nfe || 1
-    const quebrasNfceCompleto = detectarQuebrasFechamento(nfceList, 'NFC-e (Mod 65)', numIniNfce)
-    const quebrasNfeCompleto = detectarQuebrasFechamento(nfeSaidasList, 'NF-e (Mod 55)', numIniNfe)
+    const quebrasNfceCompleto = detectarQuebrasFechamento(nfceList, 'NFC-e (Mod 65)', numIniNfce, rawInutsCompleto || [], '65')
+    const quebrasNfeCompleto = detectarQuebrasFechamento(nfeSaidasList, 'NF-e (Mod 55)', numIniNfe, rawInutsCompleto || [], '55')
     const totalQuebrasCompleto = quebrasNfceCompleto.length + quebrasNfeCompleto.length
 
     return NextResponse.json({

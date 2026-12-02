@@ -341,6 +341,9 @@ export interface ConfigPdfFiscal {
   linhas: (string | number)[][]
   colunasAlinhadasDireita?: number[]
   orientacao?: 'landscape' | 'portrait'
+  footerTotalTexto?: string
+  footerColIdx?: number
+  footerRotulo?: string
 }
 
 export function gerarDocumentoPdfFiscal(cfg: ConfigPdfFiscal): Uint8Array {
@@ -490,14 +493,21 @@ export function gerarDocumentoPdfFiscal(cfg: ConfigPdfFiscal): Uint8Array {
   // Linha de rodapé consolidada: EXIBIDA EXCLUSIVAMENTE NA ÚLTIMA PÁGINA (showFoot: 'lastPage')
   // Nunca mais repete o valor total em todas as páginas!
   const footRow = new Array(cfg.colunas.length).fill('')
-  let valorColIdx = cfg.colunas.findIndex(c => c.toLowerCase().includes('valor') || c.toLowerCase().includes('total'))
+  let valorColIdx = cfg.footerColIdx !== undefined
+    ? cfg.footerColIdx
+    : cfg.colunas.findIndex(c => c.toLowerCase().includes('valor') || c.toLowerCase().includes('total'))
   if (valorColIdx < 0) valorColIdx = cfg.colunas.length - 2
+  const rotuloTotal = cfg.footerRotulo || 'TOTAL FINAL:'
+  const textoValorTotal = cfg.footerTotalTexto !== undefined
+    ? cfg.footerTotalTexto
+    : `R$ ${formatMoney(cfg.valorTotal)}`
+
   if (valorColIdx > 0) {
-    footRow[valorColIdx - 1] = 'TOTAL FINAL:'
-    footRow[valorColIdx] = `R$ ${formatMoney(cfg.valorTotal)}`
+    footRow[valorColIdx - 1] = rotuloTotal
+    footRow[valorColIdx] = textoValorTotal
   } else {
-    footRow[0] = 'TOTAL FINAL:'
-    footRow[footRow.length - 1] = `R$ ${formatMoney(cfg.valorTotal)}`
+    footRow[0] = rotuloTotal
+    footRow[footRow.length - 1] = textoValorTotal
   }
 
   autoTable(doc, {
@@ -1656,7 +1666,10 @@ export function gerarRelatorioQuebrasSequencia(params: {
         colunas,
         linhas,
         colunasAlinhadasDireita: [3],
-        orientacao: 'landscape'
+        orientacao: 'landscape',
+        footerColIdx: 3,
+        footerRotulo: 'TOTAL FINAL:',
+        footerTotalTexto: `${totalNotasPuladas} nota(s)`
       })
 
       resultados.push({
@@ -1890,7 +1903,10 @@ export function gerarRelatorioNotasInutilizadas(params: {
         colunas,
         linhas,
         colunasAlinhadasDireita: [3],
-        orientacao: 'landscape'
+        orientacao: 'landscape',
+        footerColIdx: 3,
+        footerRotulo: 'TOTAL FINAL:',
+        footerTotalTexto: `${totalNotasInutilizadas} nota(s)`
       })
 
       resultados.push({
