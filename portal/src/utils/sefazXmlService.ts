@@ -88,7 +88,7 @@ export function getSefazWsUrl(cUF: string, mod: string, tpAmb: string = '1'): st
 /**
  * Extrai a chave privada PEM e o certificado público DER em Base64 a partir do Buffer .pfx
  */
-export function parsePfxKeys(pfxBuffer: Buffer, passphrase: string): { privateKeyPem: string; certBase64: string } {
+export function parsePfxKeys(pfxBuffer: Buffer, passphrase: string): { privateKeyPem: string; certBase64: string; certPem: string; caPems: string[] } {
   const p12Der = forge.util.createBuffer(pfxBuffer.toString('binary'))
   const p12Asn1 = forge.asn1.fromDer(p12Der)
   const p12 = forge.pkcs12.pkcs12FromAsn1(p12Asn1, passphrase)
@@ -96,11 +96,15 @@ export function parsePfxKeys(pfxBuffer: Buffer, passphrase: string): { privateKe
   // Certificado
   const certBags = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] || []
   let cert: any = null
+  const caPems: string[] = []
   for (const b of certBags) {
     if (b.cert) {
       const bc = b.cert.getExtension('basicConstraints') as any
-      if (!bc || !bc.cA) { cert = b.cert; break }
-      if (!cert) cert = b.cert
+      if (!bc || !bc.cA) {
+        if (!cert) cert = b.cert
+      } else {
+        caPems.push(forge.pki.certificateToPem(b.cert))
+      }
     }
   }
   if (!cert && certBags[0]) cert = certBags[0].cert
@@ -113,11 +117,34 @@ export function parsePfxKeys(pfxBuffer: Buffer, passphrase: string): { privateKe
   if (!keyObj) throw new Error('Chave privada não encontrada no arquivo .pfx')
 
   const privateKeyPem = forge.pki.privateKeyToPem(keyObj)
+  const certPem = forge.pki.certificateToPem(cert)
   const certAsn1 = forge.pki.certificateToAsn1(cert)
   const certDer = forge.asn1.toDer(certAsn1).getBytes()
   const certBase64 = Buffer.from(certDer, 'binary').toString('base64')
 
-  return { privateKeyPem, certBase64 }
+  return { privateKeyPem, certBase64, certPem, caPems }
+}
+
+/**
+ * Cria HTTPS Agent com PEM extraído via node-forge para compatibilidade total com PFX legado (RC2/3DES) no OpenSSL 3 / Node 20+.
+ */
+export function createSefazTlsAgent(pfxBuffer: Buffer, passphrase: string): https.Agent {
+  try {
+    const { privateKeyPem, certPem, caPems } = parsePfxKeys(pfxBuffer, passphrase)
+    return new https.Agent({
+      key: privateKeyPem,
+      cert: certPem,
+      ca: caPems.length > 0 ? caPems : undefined,
+      rejectUnauthorized: false
+    })
+  } catch {
+    return new https.Agent({
+      pfx: pfxBuffer,
+      passphrase,
+      rejectUnauthorized: false,
+      secureOptions: crypto.constants.SSL_OP_LEGACY_SERVER_CONNECT
+    })
+  }
 }
 
 /**
@@ -175,11 +202,7 @@ export async function consultarSefazProtocolo(
 
   const soapEnvelope = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4"><consSitNFe versao="4.00" xmlns="http://www.portalfiscal.inf.br/nfe"><tpAmb>${tpAmb}</tpAmb><xServ>CONSULTAR</xServ><chNFe>${chave}</chNFe></consSitNFe></nfeDadosMsg></soap12:Body></soap12:Envelope>`
 
-  const agent = new https.Agent({
-    pfx: pfxBuffer,
-    passphrase,
-    rejectUnauthorized: false
-  })
+  const agent = createSefazTlsAgent(pfxBuffer, passphrase)
 
   try {
     const urlObj = new URL(wsUrl)

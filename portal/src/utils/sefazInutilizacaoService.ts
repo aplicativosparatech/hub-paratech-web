@@ -1,7 +1,7 @@
 import crypto from 'crypto'
 import https from 'https'
 import { SignedXml } from 'xml-crypto'
-import { parsePfxKeys } from './sefazXmlService'
+import { parsePfxKeys, createSefazTlsAgent } from './sefazXmlService'
 
 export interface SefazInutilizacaoResult {
   success: boolean
@@ -190,11 +190,7 @@ export async function executarInutilizacaoSefaz(params: {
 
   const soapEnvelope = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeInutilizacao4">${signedXml}</nfeDadosMsg></soap12:Body></soap12:Envelope>`
 
-  const agent = new https.Agent({
-    pfx: params.pfxBuffer,
-    passphrase: params.passphrase,
-    rejectUnauthorized: false
-  })
+  const agent = createSefazTlsAgent(params.pfxBuffer, params.passphrase)
 
   try {
     const urlObj = new URL(wsUrl)

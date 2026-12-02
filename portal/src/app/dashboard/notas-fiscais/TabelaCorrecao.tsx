@@ -381,40 +381,50 @@ export default function TabelaCorrecao() {
     }
   }
 
-  // Ação 2: Corrigir Todas via SEFAZ em Lote
+  // Ação 2: Corrigir Todas via SEFAZ em Lote (com processamento paralelo controlado de 5 em 5)
   const handleCorrigirLote = async () => {
     if (notas.length === 0) return
     setProcessandoLote(true)
-    const toastId = toast.loading(`Iniciando consulta e correção de ${notas.length} notas na SEFAZ...`)
+    const total = notas.length
+    const toastId = toast.loading(`Consultando SEFAZ: 0 de ${total} notas...`)
 
     let sucesso = 0
     let falhas = 0
-
+    let concluidas = 0
     let ultimoErro = ''
 
-    for (const nota of notas) {
-      try {
-        const res = await fetch('/api/sefaz/corrigir-nota', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            nota_id: nota.id,
-            tabela: nota._tabela
-          })
-        })
-        const data = await res.json()
-        if (res.ok && data.success) {
-          sucesso++
-        } else {
-          falhas++
-          if (!ultimoErro && (data.error || data.xMotivo)) {
-            ultimoErro = data.error || data.xMotivo
+    const chunkSize = 5
+    for (let i = 0; i < notas.length; i += chunkSize) {
+      const slice = notas.slice(i, i + chunkSize)
+      await Promise.all(
+        slice.map(async (nota) => {
+          try {
+            const res = await fetch('/api/sefaz/corrigir-nota', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                nota_id: nota.id,
+                tabela: nota._tabela
+              })
+            })
+            const data = await res.json()
+            if (res.ok && data.success) {
+              sucesso++
+            } else {
+              falhas++
+              if (!ultimoErro && (data.error || data.xMotivo)) {
+                ultimoErro = data.error || data.xMotivo
+              }
+            }
+          } catch (err: any) {
+            falhas++
+            if (!ultimoErro) ultimoErro = err.message
+          } finally {
+            concluidas++
           }
-        }
-      } catch (err: any) {
-        falhas++
-        if (!ultimoErro) ultimoErro = err.message
-      }
+        })
+      )
+      toast.loading(`Consultando SEFAZ: ${concluidas} de ${total} notas (${sucesso} corrigidas)...`, { id: toastId })
     }
 
     setProcessandoLote(false)

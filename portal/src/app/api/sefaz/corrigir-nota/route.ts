@@ -80,6 +80,35 @@ export async function POST(request: Request) {
       }
     }
 
+    // === CASO 0: XML já possui assinatura e protocolo <protNFe> cStat=100 válidos ===
+    if (
+      !manualData &&
+      xmlOriginal.includes('<Signature') &&
+      xmlOriginal.includes('<protNFe') &&
+      (xmlOriginal.includes('<cStat>100</cStat>') || xmlOriginal.includes('Autorizado o uso'))
+    ) {
+      const mProt = xmlOriginal.match(/<nProt[^>]*>([^<]+)<\/nProt>/)
+      const mDh = xmlOriginal.match(/<dhRecbto[^>]*>([^<]+)<\/dhRecbto>/)
+      const nProtXml = mProt ? mProt[1].trim() : (nota.protocolo || '')
+
+      await supabaseAdmin.from(tabela).update({
+        is_autorizada: true,
+        tem_assinatura: true,
+        protocolo: nProtXml || nota.protocolo || null,
+        cstat: '100',
+        data_transmissao: mDh ? mDh[1].trim() : nota.data_transmissao,
+        motivo_sefaz: 'Autorizado o uso da NF-e',
+        status_correcao: 'corrigido_sefaz'
+      }).eq('id', nota.id)
+
+      return NextResponse.json({
+        success: true,
+        tipo: 'ja_protocolada',
+        nProt: nProtXml,
+        message: `Nota já possuía protocolo oficial no XML (${nProtXml || '100'}) e foi promovida!`
+      })
+    }
+
     // === CASO A: Correção Manual Informada pelo Usuário ===
     if (manualData) {
       if (!manualData.nProt || !manualData.dhRecbto) {
