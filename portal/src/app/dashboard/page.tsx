@@ -208,6 +208,9 @@ export default function DashboardPage() {
             if (currentRole === 'cliente' && userRoleData?.cliente_id) {
               return userRoleData.cliente_id
             }
+            if (globalClienteId && clisData.some(c => c.id === globalClienteId)) {
+              return globalClienteId
+            }
             if (prev && clisData.some(c => c.id === prev)) return prev
             const saved = typeof window !== 'undefined' ? localStorage.getItem('hub_paratech_global_cliente') : null
             if (saved && clisData.some(c => c.id === saved)) return saved
@@ -613,6 +616,14 @@ export default function DashboardPage() {
     loadDashboard()
   }, [filtroPeriodo, dataInicioPersonalizada, dataFimPersonalizada, globalClienteId])
 
+  // Mantém a empresa do Fechamento Fiscal sincronizada sempre que a empresa Global mudar
+  useEffect(() => {
+    if (userRole === 'cliente') return
+    if (globalClienteId && (listaClientes.length === 0 || listaClientes.some(c => c.id === globalClienteId))) {
+      setSelectedClienteId(prev => (prev === globalClienteId ? prev : globalClienteId))
+    }
+  }, [globalClienteId, listaClientes, userRole])
+
   // Determina a cor do card de faturas segundo as regras solicitadas:
   // - Amarelo quando tiver >= 20% e < 50%
   // - Laranja quando tiver 50%
@@ -670,7 +681,8 @@ export default function DashboardPage() {
   // Opções dinâmicas de Mês de Competência (sempre inclui o mês corrente e últimos 24 meses no fuso de Brasília)
   const mesesOpcoes = useMemo(() => gerarOpcoesCompetenciaDinamicas(24), [])
 
-  const clienteSelecionadoObj = listaClientes.find(c => c.id === selectedClienteId)
+  const clienteFechamentoId = (userRole !== 'cliente' && globalClienteId) ? globalClienteId : selectedClienteId
+  const clienteSelecionadoObj = listaClientes.find(c => c.id === clienteFechamentoId) || (globalCliente?.id === clienteFechamentoId ? globalCliente : null)
   const clienteNomeExibicao = clienteSelecionadoObj
     ? (clienteSelecionadoObj.nome_fantasia || clienteSelecionadoObj.razao_social)
     : 'Selecione uma Empresa'
@@ -1189,7 +1201,7 @@ export default function DashboardPage() {
           </div>
 
           {/* 3. BOTÃO FECHAMENTO FISCAL (EFEITO SANFONA) */}
-          {mesCompetencia && selectedClienteId && (
+          {mesCompetencia && clienteFechamentoId && (
             <button
               type="button"
               onClick={() => setIsFechamentoModalOpen(prev => !prev)}
@@ -1299,7 +1311,7 @@ export default function DashboardPage() {
                   </div>
                 ) : (
                   clientesFiltrados.map(cli => {
-                    const isSelected = cli.id === selectedClienteId
+                    const isSelected = cli.id === clienteFechamentoId
                     const nomePrincipal = cli.nome_fantasia || cli.razao_social
                     const temNomeDiferente = cli.nome_fantasia && cli.nome_fantasia !== cli.razao_social
 
@@ -1400,7 +1412,7 @@ export default function DashboardPage() {
           <FechamentoFiscalModal
             isOpen={isFechamentoModalOpen}
             onClose={() => setIsFechamentoModalOpen(false)}
-            clienteId={selectedClienteId}
+            clienteId={clienteFechamentoId}
             clienteNome={clienteNomeExibicao}
             mesCompetencia={mesCompetencia}
             anoMesFormatado={mesCompetenciaLabel}
