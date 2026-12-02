@@ -121,22 +121,42 @@ export default function TabelaCorrecao() {
       return
     }
 
-    // Busca em nfce_saidas estritamente da empresa selecionada
-    const queryNfce = supabase.from('nfce_saidas').select('*').eq('cliente_id', targetClienteId).order('data_emissao', { ascending: false })
+    // Busca paginada sem corte em 1.000 registros (PostgREST limit) filtrando possíveis pendências direto no SQL
+    const buscarTodasPaginado = async (tabela: 'nfce_saidas' | 'nfe_saidas' | 'nfe_entradas', filtroOr?: string) => {
+      const acumulador: any[] = []
+      let from = 0
+      const pageSizeDb = 1000
+      while (true) {
+        let q = supabase
+          .from(tabela)
+          .select('*')
+          .eq('cliente_id', targetClienteId)
+          .order('data_emissao', { ascending: false })
+          .range(from, from + pageSizeDb - 1)
+        if (filtroOr) {
+          q = q.or(filtroOr)
+        }
+        const { data, error } = await q
+        if (error || !data || data.length === 0) break
+        acumulador.push(...data)
+        if (data.length < pageSizeDb) break
+        from += pageSizeDb
+      }
+      return acumulador
+    }
 
-    // Busca em nfe_saidas estritamente da empresa selecionada
-    const queryNfe = supabase.from('nfe_saidas').select('*').eq('cliente_id', targetClienteId).order('data_emissao', { ascending: false })
-
-    // Busca em nfe_entradas estritamente da empresa selecionada
-    const queryEntradas = supabase.from('nfe_entradas').select('*').eq('cliente_id', targetClienteId).order('data_emissao', { ascending: false })
-
-    const [resNfce, resNfe, resEntradas] = await Promise.all([queryNfce, queryNfe, queryEntradas])
+    const filtroSaidasPendentes = 'is_autorizada.eq.false,is_autorizada.is.null,tem_assinatura.eq.false,tem_assinatura.is.null,cnpj_divergente.eq.true'
+    const [listaNfce, listaNfe, listaEntradas] = await Promise.all([
+      buscarTodasPaginado('nfce_saidas', filtroSaidasPendentes),
+      buscarTodasPaginado('nfe_saidas', filtroSaidasPendentes),
+      buscarTodasPaginado('nfe_entradas')
+    ])
 
     const currentCli = clientes.find(c => c.id === targetClienteId) || (userRole === 'cliente' ? clientes[0] : null)
     const cleanCurrentCnpj = limparDocumento(currentCli?.cnpj)
     const isAssociacao = Boolean(currentCli?.is_associacao)
 
-    const pendentesNfce = (resNfce.data || [])
+    const pendentesNfce = listaNfce
       .filter((n: any) => {
         const isAut = n.is_autorizada === true || n.cstat === '100' || (Boolean(n.protocolo) && Boolean(n.tem_assinatura))
         const cleanChaveCnpj = n.chave && n.chave.length === 44 ? n.chave.substring(6, 20) : ''
@@ -146,7 +166,7 @@ export default function TabelaCorrecao() {
       })
       .map((n: any) => ({ ...n, _tabela: 'nfce_saidas', _tipo: 'NFC-e (Mod 65)' }))
 
-    const pendentesNfe = (resNfe.data || [])
+    const pendentesNfe = listaNfe
       .filter((n: any) => {
         const isAut = n.is_autorizada === true || n.cstat === '100' || (Boolean(n.protocolo) && Boolean(n.tem_assinatura))
         const cleanChaveCnpj = n.chave && n.chave.length === 44 ? n.chave.substring(6, 20) : ''
@@ -156,7 +176,7 @@ export default function TabelaCorrecao() {
       })
       .map((n: any) => ({ ...n, _tabela: 'nfe_saidas', _tipo: 'NF-e (Mod 55)' }))
 
-    const pendentesEntradas = (resEntradas.data || [])
+    const pendentesEntradas = listaEntradas
       .filter((n: any) => {
         const isAut = n.is_autorizada === true || n.cstat === '100' || Boolean(n.protocolo)
         const cleanChaveCnpj = n.chave && n.chave.length === 44 ? n.chave.substring(6, 20) : ''
@@ -381,11 +401,12 @@ export default function TabelaCorrecao() {
     }
   }
 
-  // Ação 2: Corrigir Todas via SEFAZ em Lote (com processamento paralelo controlado de 5 em 5)
+  // Ação 2: Corrigir Todas via SEFAZ em Lote (respeita os filtros ativos na tela)
   const handleCorrigirLote = async () => {
-    if (notas.length === 0) return
+    const listaAlvo = notasFiltradas
+    if (listaAlvo.length === 0) return
     setProcessandoLote(true)
-    const total = notas.length
+    const total = listaAlvo.length
     const toastId = toast.loading(`Consultando SEFAZ: 0 de ${total} notas...`)
 
     let sucesso = 0
@@ -394,8 +415,8 @@ export default function TabelaCorrecao() {
     let ultimoErro = ''
 
     const chunkSize = 5
-    for (let i = 0; i < notas.length; i += chunkSize) {
-      const slice = notas.slice(i, i + chunkSize)
+    for (let i = 0; i < listaAlvo.length; i += chunkSize) {
+      const slice = listaAlvo.slice(i, i + chunkSize)
       await Promise.all(
         slice.map(async (nota) => {
           try {
@@ -533,7 +554,8 @@ export default function TabelaCorrecao() {
         for (const item of modalDelete.idsLote) {
           await supabase.from(item.tabela).delete().eq('id', item.id)
         }
-        setNotas([])
+        const deletedIds = new Set(modalDelete.idsLote.map(item => item.id))
+        setNotas(prev => prev.filter(n => !deletedIds.has(n.id)))
         toast.success(`${modalDelete.idsLote.length} arquivos incorretos excluídos com sucesso!`)
       }
       loadNotas()
@@ -570,26 +592,26 @@ export default function TabelaCorrecao() {
           </div>
         </div>
 
-        {notas.length > 0 && (
+        {notasFiltradas.length > 0 && (
           <div className="flex flex-wrap gap-2 w-full md:w-auto justify-end">
             <button
               onClick={handleCorrigirLote}
               disabled={processandoLote}
               className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-2"
-              title="Consulta automaticamente a SEFAZ de todas as notas da lista para obter protocolo e assinar"
+              title="Consulta automaticamente a SEFAZ de todas as notas filtradas para obter protocolo e assinar"
             >
               <Sparkles size={16} className={processandoLote ? 'animate-spin' : ''} />
-              {processandoLote ? 'Processando Lote...' : `Corrigir Todas via SEFAZ (${notas.length})`}
+              {processandoLote ? 'Processando Lote...' : `Corrigir Todas via SEFAZ (${notasFiltradas.length})`}
             </button>
             <button
               onClick={() => setModalDelete({ 
                 open: true, 
                 tipo: 'em_lote', 
-                idsLote: notas.map(n => ({ id: n.id, tabela: n._tabela })) 
+                idsLote: notasFiltradas.map(n => ({ id: n.id, tabela: n._tabela })) 
               })}
               className="px-4 py-2.5 bg-red-100 hover:bg-red-200 text-red-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
             >
-              <Trash2 size={16} /> Excluir Todas
+              <Trash2 size={16} /> Excluir Todas ({notasFiltradas.length})
             </button>
           </div>
         )}
@@ -601,7 +623,8 @@ export default function TabelaCorrecao() {
           <div className="flex items-center gap-2">
             <h2 className="text-xl font-bold text-slate-800">Arquivos para Correção Fiscal</h2>
             <span className="text-xs bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full font-bold">
-              {notas.length} pendente(s)
+              {notasFiltradas.length} pendente(s)
+              {notas.length !== notasFiltradas.length ? ` (${notas.length} no total)` : ''}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-3 mt-1 text-xs text-slate-500">
