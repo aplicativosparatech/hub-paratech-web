@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { sendEmail } from '@/utils/email'
 import { resolverDestinatariosFechamento } from '@/utils/fechamentoContatos'
+import { gerarZipFechamentoServer, salvarZipFechamentoStorage } from '@/utils/fechamentoZipServer'
 
 function formatCurrency(val: number) {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -9,7 +10,35 @@ function formatCurrency(val: number) {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json()
+    const contentType = request.headers.get('content-type') || ''
+    let body: any = {}
+    let zipBuffer: Buffer | null = null
+    let zipFilename = ''
+
+    if (contentType.includes('multipart/form-data')) {
+      const form = await request.formData()
+      const zipFile = form.get('zip_file') as File | null
+      zipFilename = String(form.get('zip_filename') || '').trim()
+      if (zipFile && typeof zipFile.arrayBuffer === 'function' && zipFile.size > 0) {
+        zipBuffer = Buffer.from(await zipFile.arrayBuffer())
+        if (!zipFilename) zipFilename = zipFile.name || 'Fechamento.zip'
+      }
+      const safeJson = (val: FormDataEntryValue | null) => {
+        if (!val || typeof val !== 'string') return undefined
+        try { return JSON.parse(val) } catch { return undefined }
+      }
+      body = {
+        cliente_id: String(form.get('cliente_id') || '').trim() || undefined,
+        competencia: String(form.get('competencia') || '').trim() || undefined,
+        email: String(form.get('email') || '').trim(),
+        usar_cadastrados: String(form.get('usar_cadastrados') || '') === 'true',
+        resumo: safeJson(form.get('resumo_json')),
+        empresa: safeJson(form.get('empresa_json')),
+      }
+    } else {
+      body = await request.json()
+    }
+
     const { cliente_id, competencia, email, usar_cadastrados, resumo, empresa } = body
 
     if (!cliente_id && !empresa) {
@@ -91,6 +120,44 @@ export async function POST(request: Request) {
         compFormatada = `${nomesMeses[idx]} de ${ano} (${mes}/${ano})`
       }
     }
+
+    // Prepara pacote ZIP (recebido ou gerado no servidor) para anexar e gerar link reserva
+    const compChave = competencia || new Date().toISOString().slice(0, 7)
+    if (!zipBuffer && cliente_id) {
+      try {
+        const zipServer = await gerarZipFechamentoServer({
+          clienteId: cliente_id,
+          competencia: compChave,
+          nomeEmpresa: nomeEmpresa || 'Empresa',
+          cnpjEmpresa,
+        })
+        if (zipServer) {
+          zipBuffer = zipServer.zipBuffer
+          zipFilename = zipServer.filename
+        }
+      } catch (errZip: any) {
+        console.warn('Falha ao gerar ZIP no servidor para envio de e-mail:', errZip?.message)
+      }
+    }
+
+    let zipSignedUrl: string | null = null
+    if (zipBuffer && cliente_id) {
+      if (!zipFilename) {
+        const sanitized = (nomeEmpresa || 'Empresa').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28)
+        zipFilename = `Fechamento_${sanitized}_${compChave.replace('-', '_')}.zip`
+      }
+      zipSignedUrl = await salvarZipFechamentoStorage({
+        clienteId: cliente_id,
+        competencia: compChave,
+        zipBuffer,
+        filename: zipFilename,
+      })
+    }
+
+    const emailAttachments =
+      zipBuffer && zipFilename && zipBuffer.length <= 25 * 1024 * 1024
+        ? [{ filename: zipFilename, content: zipBuffer.toString('base64') }]
+        : undefined
 
     // 3. Monta métricas
     const det = resumo?.detalhes || {}
@@ -221,6 +288,12 @@ export async function POST(request: Request) {
               <strong>✓ Garantia de Conformidade Contábil:</strong> Todos os arquivos XML foram auditados, validados contra a SEFAZ e organizados rigorosamente por pasta de modalidade, sem pastas vazias, garantindo integridade imediata para importação no sistema contábil (Domínio, Alterdata, Fortes, Questor, etc.).
             </div>
           </div>
+          ${zipSignedUrl ? `
+          <div style="margin-top: 20px; text-align: center;">
+            <a href="${zipSignedUrl}" style="display: inline-block; background: #4338ca; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 22px; border-radius: 10px;">
+              📥 Baixar Pacote ZIP Completo (${zipFilename || 'Fechamento.zip'})
+            </a>
+          </div>` : ''}
         </div>
 
         <div class="footer">
@@ -243,7 +316,8 @@ export async function POST(request: Request) {
         const res = await sendEmail({
           to: alvo.email,
           subject,
-          html
+          html,
+          attachments: emailAttachments,
         })
         enviados.push(`${alvo.nome} (${alvo.email})`)
         resultadosApi.push(res)

@@ -110,6 +110,8 @@ export default function FechamentoFiscalModal({
   } | null>(null)
 
   const timerRef = useRef<NodeJS.Timeout | null>(null)
+  const lastZipBlobRef = useRef<Blob | null>(null)
+  const lastZipNameRef = useRef<string>('')
   const storageKeyCliente = clienteId ? `${STORAGE_KEY}_${clienteId}` : STORAGE_KEY
 
   // Carrega preferências e executa diagnóstico inteligente da competência
@@ -324,8 +326,8 @@ export default function FechamentoFiscalModal({
     }
   }
 
-  // Disparo Imediato via API do WhatsApp (Função 1)
-  const handleEnviarWhatsapp = async (resumoParam?: any, empresaParam?: any) => {
+  // Disparo Imediato via API do WhatsApp (Função 1) - envia Mensagem 1 (Resumo + Logo) e Mensagem 2 (Arquivo .ZIP anexo)
+  const handleEnviarWhatsapp = async (resumoParam?: any, empresaParam?: any, zipBlobParam?: Blob | null, zipNameParam?: string) => {
     const destino = (prefs.envioWhatsapp || '').replace(/\D/g, '')
     const temCadastradosWpp = Boolean(destinatariosCadastrados?.whatsapps && destinatariosCadastrados.whatsapps.length > 0)
 
@@ -337,25 +339,51 @@ export default function FechamentoFiscalModal({
       return
     }
 
+    const zipParaEnvio = zipBlobParam || lastZipBlobRef.current
+    const zipNomeEnvio = zipNameParam || lastZipNameRef.current || `Fechamento_${mesCompetencia.replace('-', '_')}.zip`
+
     setEnviandoWhatsapp(true)
     setWhatsappStatus({
       tipo: 'info',
-      texto: 'Conectando ao gateway do WhatsApp e transmitindo resumo contábil...'
+      texto: zipParaEnvio
+        ? 'Enviando resumo contábil e arquivo ZIP pelo WhatsApp...'
+        : 'Gerando pacote ZIP no servidor e transmitindo pelo WhatsApp...'
     })
 
     try {
-      const res = await fetch('/api/fechamento-fiscal/enviar-whatsapp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          cliente_id: clienteId,
-          competencia: mesCompetencia,
-          whatsapp: destino,
-          usar_cadastrados: true,
-          resumo: resumoParam || dadosResumoEnvio,
-          empresa: empresaParam || dadosEmpresaEnvio || { razao_social: clienteNome || 'Empresa' }
+      const resumoPayload = resumoParam || dadosResumoEnvio
+      const empresaPayload = empresaParam || dadosEmpresaEnvio || { razao_social: clienteNome || 'Empresa' }
+
+      let res: Response
+      if (zipParaEnvio) {
+        const form = new FormData()
+        form.append('cliente_id', clienteId)
+        form.append('competencia', mesCompetencia)
+        form.append('whatsapp', destino)
+        form.append('usar_cadastrados', 'true')
+        if (resumoPayload) form.append('resumo_json', JSON.stringify(resumoPayload))
+        form.append('empresa_json', JSON.stringify(empresaPayload))
+        form.append('zip_filename', zipNomeEnvio)
+        form.append('zip_file', zipParaEnvio, zipNomeEnvio)
+
+        res = await fetch('/api/fechamento-fiscal/enviar-whatsapp', {
+          method: 'POST',
+          body: form
         })
-      })
+      } else {
+        res = await fetch('/api/fechamento-fiscal/enviar-whatsapp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            cliente_id: clienteId,
+            competencia: mesCompetencia,
+            whatsapp: destino,
+            usar_cadastrados: true,
+            resumo: resumoPayload,
+            empresa: empresaPayload
+          })
+        })
+      }
 
       const data = await res.json()
       if (!res.ok || !data.success) {
@@ -364,7 +392,7 @@ export default function FechamentoFiscalModal({
 
       setWhatsappStatus({
         tipo: 'sucesso',
-        texto: data.message || `Resumo do Fechamento Fiscal enviado com sucesso via API do WhatsApp!`
+        texto: data.message || `Resumo e ZIP do Fechamento Fiscal enviados com sucesso via WhatsApp!`
       })
     } catch (err: any) {
       console.error('Falha no envio WhatsApp:', err)
@@ -377,8 +405,8 @@ export default function FechamentoFiscalModal({
     }
   }
 
-  // Disparo de Fechamento via E-mail (Resend)
-  const handleEnviarEmail = async (resumoParam?: any, empresaParam?: any) => {
+  // Disparo de Fechamento via E-mail (Resend) - com arquivo .ZIP anexo
+  const handleEnviarEmail = async (resumoParam?: any, empresaParam?: any, zipBlobParam?: Blob | null, zipNameParam?: string) => {
     const destino = (prefs.envioEmail || '').trim()
     const temCadastradosEmail = Boolean(destinatariosCadastrados?.emails && destinatariosCadastrados.emails.length > 0)
 
@@ -390,25 +418,49 @@ export default function FechamentoFiscalModal({
       return
     }
 
+    const zipParaEnvio = zipBlobParam || lastZipBlobRef.current
+    const zipNomeEnvio = zipNameParam || lastZipNameRef.current || `Fechamento_${mesCompetencia.replace('-', '_')}.zip`
+
     setEnviandoEmail(true)
     setEmailStatus({
       tipo: 'info',
-      texto: 'Conectando à API do Resend e transmitindo fechamento fiscal...'
+      texto: 'Conectando à API do Resend e enviando fechamento fiscal com ZIP anexo...'
     })
 
     try {
-      const res = await fetch('/api/fechamento-fiscal/enviar-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          cliente_id: clienteId,
-          competencia: mesCompetencia,
-          email: destino,
-          usar_cadastrados: true,
-          resumo: resumoParam || dadosResumoEnvio,
-          empresa: empresaParam || dadosEmpresaEnvio || { razao_social: clienteNome || 'Empresa' }
+      const resumoPayload = resumoParam || dadosResumoEnvio
+      const empresaPayload = empresaParam || dadosEmpresaEnvio || { razao_social: clienteNome || 'Empresa' }
+
+      let res: Response
+      if (zipParaEnvio) {
+        const form = new FormData()
+        form.append('cliente_id', clienteId)
+        form.append('competencia', mesCompetencia)
+        form.append('email', destino)
+        form.append('usar_cadastrados', 'true')
+        if (resumoPayload) form.append('resumo_json', JSON.stringify(resumoPayload))
+        form.append('empresa_json', JSON.stringify(empresaPayload))
+        form.append('zip_filename', zipNomeEnvio)
+        form.append('zip_file', zipParaEnvio, zipNomeEnvio)
+
+        res = await fetch('/api/fechamento-fiscal/enviar-email', {
+          method: 'POST',
+          body: form
         })
-      })
+      } else {
+        res = await fetch('/api/fechamento-fiscal/enviar-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            cliente_id: clienteId,
+            competencia: mesCompetencia,
+            email: destino,
+            usar_cadastrados: true,
+            resumo: resumoPayload,
+            empresa: empresaPayload
+          })
+        })
+      }
 
       const data = await res.json()
       if (!res.ok || !data.success) {
@@ -800,10 +852,13 @@ export default function FechamentoFiscalModal({
       setDadosResumoEnvio(resumoParaWhatsApp)
       setDadosEmpresaEnvio(empresa)
 
-      // Inicia o download do arquivo ZIP no navegador
+      // Inicia o download do arquivo ZIP no navegador e armazena em memória para envio anexo
       const link = document.createElement('a')
       const sanitizedName = (empresa.razao_social || 'Cliente').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 25)
       const nomeZip = `Fechamento_${sanitizedName}_${mesCompetencia.replace('-', '_')}.zip`
+
+      lastZipBlobRef.current = zipBlob
+      lastZipNameRef.current = nomeZip
 
       link.href = URL.createObjectURL(zipBlob)
       link.download = nomeZip
@@ -815,12 +870,12 @@ export default function FechamentoFiscalModal({
       setEtapaTexto('Concluído com Sucesso! Pacote ZIP transferido.')
       setConcluido(true)
 
-      // Disparo imediato via WhatsApp ao gerar este fechamento
+      // Disparo imediato via WhatsApp ao gerar este fechamento (Resumo + ZIP em 2 mensagens)
       if (prefs.dispararWhatsappAoGerar) {
         const temNumeroManual = Boolean((prefs.envioWhatsapp || '').replace(/\D/g, ''))
         const temNumeroCadastrado = Boolean(destinatariosCadastrados?.whatsapps && destinatariosCadastrados.whatsapps.length > 0)
         if (temNumeroManual || temNumeroCadastrado) {
-          await handleEnviarWhatsapp(resumoParaWhatsApp, empresa)
+          await handleEnviarWhatsapp(resumoParaWhatsApp, empresa, zipBlob, nomeZip)
         } else {
           setWhatsappStatus({
             tipo: 'erro',
@@ -829,12 +884,12 @@ export default function FechamentoFiscalModal({
         }
       }
 
-      // Disparo imediato via E-mail ao gerar este fechamento
+      // Disparo imediato via E-mail ao gerar este fechamento (HTML + ZIP anexo)
       if (prefs.dispararEmailAoGerar) {
         const temEmailManual = Boolean((prefs.envioEmail || '').includes('@'))
         const temEmailCadastrado = Boolean(destinatariosCadastrados?.emails && destinatariosCadastrados.emails.length > 0)
         if (temEmailManual || temEmailCadastrado) {
-          await handleEnviarEmail(resumoParaWhatsApp, empresa)
+          await handleEnviarEmail(resumoParaWhatsApp, empresa, zipBlob, nomeZip)
         } else {
           setEmailStatus({
             tipo: 'erro',
@@ -963,16 +1018,21 @@ export default function FechamentoFiscalModal({
                         Disparo Imediato via API do WhatsApp (Função 1):
                       </span>
                       <span className="text-[10px] text-slate-500 block mt-0.5">
-                        {prefs.envioWhatsapp 
-                          ? `Transmitir resumo para: ${prefs.envioWhatsapp}` 
-                          : 'Preencha o número de WhatsApp na seção de envio para disparar.'}
+                        {prefs.envioWhatsapp
+                          ? `Transmitir resumo + ZIP para: ${prefs.envioWhatsapp}`
+                          : destinatariosCadastrados?.whatsapps?.length
+                          ? `Transmitir resumo + ZIP para ${destinatariosCadastrados.whatsapps.length} contato(s) cadastrado(s)`
+                          : 'Preencha o número de WhatsApp ou cadastre contatos na Contabilidade/Cliente.'}
                       </span>
                     </div>
 
                     <button
                       type="button"
                       onClick={() => handleEnviarWhatsapp()}
-                      disabled={enviandoWhatsapp || !(prefs.envioWhatsapp || '').replace(/\D/g, '')}
+                      disabled={
+                        enviandoWhatsapp ||
+                        (!(prefs.envioWhatsapp || '').replace(/\D/g, '') && !(destinatariosCadastrados?.whatsapps?.length))
+                      }
                       className="w-full sm:w-auto px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 disabled:from-slate-300 disabled:to-slate-400 text-white rounded-xl text-xs font-bold shadow-sm hover:shadow transition flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                     >
                       {enviandoWhatsapp ? (
@@ -1013,16 +1073,21 @@ export default function FechamentoFiscalModal({
                         Disparo Imediato via API do Resend (E-mail):
                       </span>
                       <span className="text-[10px] text-slate-500 block mt-0.5">
-                        {prefs.envioEmail 
-                          ? `Transmitir resumo para: ${prefs.envioEmail}` 
-                          : 'Preencha o e-mail de destino na seção de envio para disparar.'}
+                        {prefs.envioEmail
+                          ? `Transmitir resumo + ZIP para: ${prefs.envioEmail}`
+                          : destinatariosCadastrados?.emails?.length
+                          ? `Transmitir resumo + ZIP para ${destinatariosCadastrados.emails.length} e-mail(s) cadastrado(s)`
+                          : 'Preencha o e-mail de destino ou cadastre contatos na Contabilidade/Cliente.'}
                       </span>
                     </div>
 
                     <button
                       type="button"
                       onClick={() => handleEnviarEmail()}
-                      disabled={enviandoEmail || !(prefs.envioEmail || '').includes('@')}
+                      disabled={
+                        enviandoEmail ||
+                        (!(prefs.envioEmail || '').includes('@') && !(destinatariosCadastrados?.emails?.length))
+                      }
                       className="w-full sm:w-auto px-4 py-2 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 disabled:from-slate-300 disabled:to-slate-400 text-white rounded-xl text-xs font-bold shadow-sm hover:shadow transition flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                     >
                       {enviandoEmail ? (

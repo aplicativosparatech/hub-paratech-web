@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/utils/supabase/admin'
-import { sendWhatsAppMessage } from '@/utils/whatsapp'
+import { sendWhatsAppMessage, sendWhatsAppDocument } from '@/utils/whatsapp'
 import { sendEmail } from '@/utils/email'
 import { obterIntervaloMesBrasil } from '@/utils/dateBrasil'
 import { resolverDestinatariosFechamento } from '@/utils/fechamentoContatos'
+import { gerarZipFechamentoServer, salvarZipFechamentoStorage } from '@/utils/fechamentoZipServer'
 
 function formatCurrency(val: number) {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -142,6 +143,28 @@ export async function GET(request: Request) {
 
       const demonstrativo = linhas.length > 0 ? linhas.join('\n') : '• Nenhum documento movimentado nesta competência.'
 
+      // Gera o pacote ZIP do fechamento no servidor e salva URL assinada reserva (7 dias)
+      let zipPkg: Awaited<ReturnType<typeof gerarZipFechamentoServer>> = null
+      let zipSignedUrl: string | null = null
+      try {
+        zipPkg = await gerarZipFechamentoServer({
+          clienteId: cliente.id,
+          competencia: competenciaStr,
+          nomeEmpresa,
+          cnpjEmpresa: cliente.cnpj || undefined,
+        })
+        if (zipPkg) {
+          zipSignedUrl = await salvarZipFechamentoStorage({
+            clienteId: cliente.id,
+            competencia: competenciaStr,
+            zipBuffer: zipPkg.zipBuffer,
+            filename: zipPkg.filename,
+          })
+        }
+      } catch (errZip: any) {
+        console.warn(`[Cron Fechamento] Erro ao gerar ZIP de ${nomeEmpresa}:`, errZip?.message)
+      }
+
       // 1. Disparos de WhatsApp para o dia de hoje
       if (wppGlobalAtivo) {
         for (const w of wppsDoDia) {
@@ -175,14 +198,18 @@ export async function GET(request: Request) {
             `📁 *Pacote Fiscal do Mês:*`,
             `• *Total de XMLs Auditados:* ${totalGeralXmls}`,
             `• *Total Movimentado:* ${formatCurrency(valorTotalMov)}`,
+            zipPkg ? `• *Tamanho do Pacote ZIP:* ${zipPkg.sizeMb} MB` : null,
             ``,
-            `✅ *Automação Ativa:* Pacote fiscal consolidado automaticamente pelo HubFiscal todo dia ${w.dia_envio}. Acesse o portal para baixar o pacote ZIP completo.`,
+            `✅ *Automação Ativa:* Pacote fiscal consolidado automaticamente pelo HubFiscal todo dia ${w.dia_envio}.`,
+            zipPkg ? `\n📎 *O arquivo ZIP completo segue logo abaixo na próxima mensagem!*` : null,
+            zipSignedUrl ? `🔗 *Link direto para download (7 dias):*\n${zipSignedUrl}` : null,
             ``,
             `━━━━━━━━━━━━━━━━━━━━━━━━`,
             `_HubFiscal é um produto Paratech Soluções 🤝 Tecnologia e parceria para manter sua empresa sempre protegida._`
           ].filter(Boolean).join('\n')
 
           try {
+            // Mensagem 1: Resumo contábil com logo Paratech
             await sendWhatsAppMessage({
               to: w.whatsapp,
               message: msg,
@@ -193,6 +220,52 @@ export async function GET(request: Request) {
               modelo: 'Fechamento Fiscal Mensal',
               clienteId: cliente.id,
             })
+
+            // Mensagem 2: Documento .ZIP real anexado
+            let zipAnexado = false
+            if (zipPkg) {
+              const usarBase64 = zipPkg.zipBuffer.length <= 28 * 1024 * 1024
+              try {
+                await sendWhatsAppDocument({
+                  to: w.whatsapp,
+                  fileBuffer: usarBase64 ? zipPkg.zipBuffer : undefined,
+                  fileUrl: !usarBase64 ? (zipSignedUrl || undefined) : undefined,
+                  fileName: zipPkg.filename,
+                  mimetype: 'application/zip',
+                  caption: `📦 Pacote ZIP Fiscal Completo — ${nomeEmpresa} (${nomeCompetencia})`,
+                  remetente: 'Robô Automático (Cron)',
+                  destinatarioTipo: w.origem === 'contabilidade' ? 'contabilidade' : 'cliente',
+                  destinatarioNome: w.nome || nomeEmpresa,
+                  motivo: `Anexo ZIP Fechamento - ${nomeEmpresa} (${competenciaStr})`,
+                  modelo: 'Fechamento Fiscal Mensal (ZIP)',
+                  clienteId: cliente.id,
+                })
+                zipAnexado = true
+              } catch (errDoc: any) {
+                if (zipSignedUrl && usarBase64) {
+                  try {
+                    await sendWhatsAppDocument({
+                      to: w.whatsapp,
+                      fileUrl: zipSignedUrl,
+                      fileName: zipPkg.filename,
+                      mimetype: 'application/zip',
+                      caption: `📦 Pacote ZIP Fiscal Completo — ${nomeEmpresa} (${nomeCompetencia})`,
+                      remetente: 'Robô Automático (Cron)',
+                      destinatarioTipo: w.origem === 'contabilidade' ? 'contabilidade' : 'cliente',
+                      destinatarioNome: w.nome || nomeEmpresa,
+                      motivo: `Anexo ZIP Fechamento - ${nomeEmpresa} (${competenciaStr})`,
+                      modelo: 'Fechamento Fiscal Mensal (ZIP)',
+                      clienteId: cliente.id,
+                    })
+                    zipAnexado = true
+                  } catch {}
+                }
+                if (!zipAnexado) {
+                  console.warn(`[Cron Fechamento] Falha ao anexar ZIP para ${w.whatsapp}:`, errDoc?.message)
+                }
+              }
+            }
+
             jaEnviadosHoje.add(chaveDup)
 
             disparosRealizados.push({
@@ -202,6 +275,7 @@ export async function GET(request: Request) {
               responsavel: w.nome,
               destino: w.whatsapp,
               status: 'enviado',
+              zipAnexado,
               xmls: totalGeralXmls,
               valor: valorTotalMov
             })
@@ -219,8 +293,13 @@ export async function GET(request: Request) {
         }
       }
 
-      // 2. Disparos de E-mail (Resend) para o dia de hoje
+      // 2. Disparos de E-mail (Resend) para o dia de hoje (com ZIP anexado e link reserva)
       if (resendAtivo && emailsDoDia.length > 0) {
+        const emailAttachments =
+          zipPkg && zipPkg.zipBuffer.length <= 25 * 1024 * 1024
+            ? [{ filename: zipPkg.filename, content: zipPkg.zipBuffer.toString('base64') }]
+            : undefined
+
         const htmlEmail = `
           <div style="font-family: Arial, sans-serif; color: #1e293b; max-width: 620px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
             <div style="background: #0f172a; color: #ffffff; padding: 20px 24px;">
@@ -235,7 +314,13 @@ export async function GET(request: Request) {
                 <li><strong>NFC-e Consumidor (Mod 65):</strong> ${totalNfce} notas (${formatCurrency(valorNfce)})</li>
                 <li><strong>Total de XMLs Auditados:</strong> ${totalGeralXmls} (${formatCurrency(valorTotalMov)})</li>
               </ul>
-              <p style="font-size: 13px; color: #475569;">Acesse o portal <strong>Hub Paratech</strong> para baixar o pacote ZIP completo com XMLs e relatórios.</p>
+              ${zipSignedUrl ? `
+              <div style="margin: 18px 0; text-align: center;">
+                <a href="${zipSignedUrl}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 11px 20px; border-radius: 8px;">
+                  📥 Baixar Pacote ZIP (${zipPkg?.filename || 'Fechamento.zip'})
+                </a>
+              </div>` : ''}
+              <p style="font-size: 13px; color: #475569;">${emailAttachments ? 'O arquivo ZIP completo também segue em anexo neste e-mail.' : 'Acesse o portal Hub Paratech para baixar o pacote ZIP completo com XMLs e relatórios.'}</p>
             </div>
             <div style="background: #f8fafc; padding: 14px 24px; font-size: 11px; color: #64748b; text-align: center; border-top: 1px solid #e2e8f0;">
               HubFiscal é um produto Paratech Soluções — Tecnologia e parceria para manter sua empresa sempre protegida.
@@ -248,7 +333,8 @@ export async function GET(request: Request) {
             await sendEmail({
               to: em.email,
               subject: `📦 Fechamento Fiscal (${nomeCompetencia}) - ${nomeEmpresa}`,
-              html: htmlEmail
+              html: htmlEmail,
+              attachments: emailAttachments,
             })
             disparosRealizados.push({
               canal: 'email',

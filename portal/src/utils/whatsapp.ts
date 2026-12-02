@@ -651,3 +651,223 @@ export async function sendWhatsAppMessage({
 
   throw new Error(`Provedor desconhecido: ${provedor}`)
 }
+
+export interface SendWhatsAppDocumentOptions {
+  to: string;
+  fileBuffer?: Buffer;
+  fileUrl?: string;
+  fileName: string;
+  mimetype?: string;
+  caption?: string;
+  remetente?: string;
+  destinatarioTipo?: 'cliente' | 'contabilidade' | 'admin' | 'outro';
+  destinatarioNome?: string;
+  motivo?: string;
+  modelo?: string;
+  clienteId?: string;
+  contabilidadeId?: string;
+  faturaId?: string;
+}
+
+/**
+ * Envia um arquivo/documento (ex: pacote .ZIP de fechamento) no WhatsApp via provedor ativo (Evolution API ou Uazapi).
+ */
+export async function sendWhatsAppDocument({
+  to,
+  fileBuffer,
+  fileUrl,
+  fileName,
+  mimetype = 'application/zip',
+  caption = '',
+  remetente = 'Sistema (WhatsApp Documento)',
+  destinatarioTipo = 'contabilidade',
+  destinatarioNome,
+  motivo,
+  modelo,
+  clienteId,
+  contabilidadeId,
+  faturaId,
+}: SendWhatsAppDocumentOptions) {
+  if (!fileBuffer && !fileUrl) {
+    throw new Error('É necessário fornecer o conteúdo do arquivo ou URL para envio via WhatsApp.')
+  }
+
+  const supabase = createAdminClient()
+  let cleanNumber = to.replace(/\D/g, '')
+  if ((cleanNumber.length === 10 || cleanNumber.length === 11) && !cleanNumber.startsWith('55')) {
+    cleanNumber = '55' + cleanNumber
+  }
+
+  const { data: integracoes } = await supabase
+    .from('integracoes')
+    .select('*')
+    .eq('tipo', 'whatsapp')
+
+  const isEndpointValido = (it: any) => {
+    const ep = it?.credenciais?.endpoint
+    return ep && typeof ep === 'string' && (ep.startsWith('http://') || ep.startsWith('https://'))
+  }
+
+  let integracao = integracoes?.find((i: any) => i.is_ativo && isEndpointValido(i))
+  if (!integracao) integracao = integracoes?.find((i: any) => i.is_ativo)
+  if (!integracao || !isEndpointValido(integracao)) {
+    const valida = integracoes?.find((i: any) => isEndpointValido(i))
+    if (valida) integracao = valida
+  }
+
+  if (!integracao) {
+    const errMsg = 'Nenhuma API de WhatsApp válida ou ativa para envio do documento.'
+    await saveWhatsAppLog(supabase, {
+      remetente,
+      destinatarioTipo,
+      destinatarioNome,
+      destinatarioNumero: cleanNumber || to,
+      motivo,
+      modelo,
+      mensagem: `[DOCUMENTO] ${fileName}`,
+      status: 'falha',
+      erro: errMsg,
+      clienteId,
+      contabilidadeId,
+      faturaId,
+    })
+    throw new Error(errMsg)
+  }
+
+  const { provedor, credenciais } = integracao
+
+  if (provedor === 'evolution') {
+    const endpoint = credenciais?.endpoint?.replace(/\/+$/, '')
+    const apiKey = credenciais?.api_key
+    const instance = credenciais?.instance
+
+    if (!endpoint || !apiKey || !instance) {
+      throw new Error('Evolution API configurada sem Endpoint, API Key ou Instância.')
+    }
+
+    // Evolution API v2: aceita base64 puro ou URL pública em `media`
+    const mediaValue = fileBuffer ? fileBuffer.toString('base64') : String(fileUrl)
+    const mediaUrlEndpoint = `${endpoint}/message/sendMedia/${instance}`
+
+    const resp = await fetch(mediaUrlEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: apiKey,
+      },
+      body: JSON.stringify({
+        number: cleanNumber,
+        mediatype: 'document',
+        mimetype,
+        caption,
+        media: mediaValue,
+        fileName,
+      }),
+    })
+
+    if (!resp.ok) {
+      const errTxt = await resp.text()
+      const fullErr = `Erro ao enviar documento (${fileName}) via Evolution API: ${errTxt}`
+      await saveWhatsAppLog(supabase, {
+        remetente,
+        destinatarioTipo,
+        destinatarioNome,
+        destinatarioNumero: cleanNumber,
+        motivo,
+        modelo,
+        mensagem: `[DOCUMENTO] ${fileName}${caption ? ` — ${caption}` : ''}`,
+        provedor,
+        status: 'falha',
+        erro: fullErr,
+        clienteId,
+        contabilidadeId,
+        faturaId,
+      })
+      throw new Error(fullErr)
+    }
+
+    const respData = await resp.json()
+    await saveWhatsAppLog(supabase, {
+      remetente,
+      destinatarioTipo,
+      destinatarioNome,
+      destinatarioNumero: cleanNumber,
+      motivo,
+      modelo,
+      mensagem: `[DOCUMENTO ANEXADO] ${fileName}${caption ? `\n${caption}` : ''}`,
+      provedor,
+      status: 'sucesso',
+      respostaApi: respData,
+      clienteId,
+      contabilidadeId,
+      faturaId,
+    })
+    return respData
+  } else if (provedor === 'uazapi') {
+    const endpoint = credenciais?.endpoint?.replace(/\/+$/, '')
+    const token = credenciais?.token
+    if (!endpoint || !token) {
+      throw new Error('Uazapi configurada sem Endpoint ou Token.')
+    }
+
+    const docUrlOrData = fileUrl || `data:${mimetype};base64,${fileBuffer!.toString('base64')}`
+    const resp = await fetch(`${endpoint}/send/media`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        token,
+        apikey: token,
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        number: cleanNumber,
+        type: 'document',
+        url: docUrlOrData,
+        docName: fileName,
+        fileName,
+        caption,
+      }),
+    })
+
+    if (!resp.ok) {
+      const errTxt = await resp.text()
+      const fullErr = `Erro ao enviar documento (${fileName}) via Uazapi: ${errTxt}`
+      await saveWhatsAppLog(supabase, {
+        remetente,
+        destinatarioTipo,
+        destinatarioNome,
+        destinatarioNumero: cleanNumber,
+        motivo,
+        modelo,
+        mensagem: `[DOCUMENTO] ${fileName}`,
+        provedor,
+        status: 'falha',
+        erro: fullErr,
+        clienteId,
+        contabilidadeId,
+        faturaId,
+      })
+      throw new Error(fullErr)
+    }
+
+    const respData = await resp.json()
+    await saveWhatsAppLog(supabase, {
+      remetente,
+      destinatarioTipo,
+      destinatarioNome,
+      destinatarioNumero: cleanNumber,
+      motivo,
+      modelo,
+      mensagem: `[DOCUMENTO ANEXADO] ${fileName}${caption ? `\n${caption}` : ''}`,
+      provedor,
+      status: 'sucesso',
+      respostaApi: respData,
+      clienteId,
+      contabilidadeId,
+      faturaId,
+    })
+    return respData
+  }
+
+  throw new Error(`Provedor desconhecido para envio de documento: ${provedor}`)
+}

@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/utils/supabase/admin'
-import { sendWhatsAppMessage } from '@/utils/whatsapp'
+import { sendWhatsAppMessage, sendWhatsAppDocument } from '@/utils/whatsapp'
 import { normalizarWhatsappFechamento, resolverDestinatariosFechamento } from '@/utils/fechamentoContatos'
+import { gerarZipFechamentoServer, salvarZipFechamentoStorage } from '@/utils/fechamentoZipServer'
 
 function formatCurrency(val: number) {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -9,7 +10,35 @@ function formatCurrency(val: number) {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json()
+    const contentType = request.headers.get('content-type') || ''
+    let body: any = {}
+    let zipBuffer: Buffer | null = null
+    let zipFilename = ''
+
+    if (contentType.includes('multipart/form-data')) {
+      const form = await request.formData()
+      const zipFile = form.get('zip_file') as File | null
+      zipFilename = String(form.get('zip_filename') || '').trim()
+      if (zipFile && typeof zipFile.arrayBuffer === 'function' && zipFile.size > 0) {
+        zipBuffer = Buffer.from(await zipFile.arrayBuffer())
+        if (!zipFilename) zipFilename = zipFile.name || 'Fechamento.zip'
+      }
+      const safeJson = (val: FormDataEntryValue | null) => {
+        if (!val || typeof val !== 'string') return undefined
+        try { return JSON.parse(val) } catch { return undefined }
+      }
+      body = {
+        cliente_id: String(form.get('cliente_id') || '').trim() || undefined,
+        competencia: String(form.get('competencia') || '').trim() || undefined,
+        whatsapp: String(form.get('whatsapp') || '').trim(),
+        usar_cadastrados: String(form.get('usar_cadastrados') || '') === 'true',
+        resumo: safeJson(form.get('resumo_json')),
+        empresa: safeJson(form.get('empresa_json')),
+      }
+    } else {
+      body = await request.json()
+    }
+
     const { cliente_id, competencia, whatsapp, usar_cadastrados, resumo, empresa } = body
 
     if (!cliente_id && !empresa) {
@@ -133,6 +162,41 @@ export async function POST(request: Request) {
     const enviados: string[] = []
     const falhas: string[] = []
 
+    // Garante o arquivo .ZIP (recebido do navegador com todos os PDFs/CSVs + XMLs, ou gerado no servidor como fallback)
+    const compChave = competencia || new Date().toISOString().slice(0, 7)
+    if (!zipBuffer && cliente_id) {
+      try {
+        const zipServer = await gerarZipFechamentoServer({
+          clienteId: cliente_id,
+          competencia: compChave,
+          nomeEmpresa: nomeEmpresa || 'Empresa',
+          cnpjEmpresa,
+        })
+        if (zipServer) {
+          zipBuffer = zipServer.zipBuffer
+          zipFilename = zipServer.filename
+        }
+      } catch (errZip: any) {
+        console.warn('Falha ao gerar ZIP no servidor para envio manual WhatsApp:', errZip?.message)
+      }
+    }
+
+    let zipSignedUrl: string | null = null
+    if (zipBuffer && cliente_id) {
+      if (!zipFilename) {
+        const sanitized = (nomeEmpresa || 'Empresa').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28)
+        zipFilename = `Fechamento_${sanitized}_${compChave.replace('-', '_')}.zip`
+      }
+      zipSignedUrl = await salvarZipFechamentoStorage({
+        clienteId: cliente_id,
+        competencia: compChave,
+        zipBuffer,
+        filename: zipFilename,
+      })
+    }
+
+    const zipSizeMb = zipBuffer ? (zipBuffer.length / (1024 * 1024)).toFixed(2) : null
+
     for (const alvo of alvosEnvio) {
       const saudacao = alvo.nome && alvo.nome !== nomeEmpresa ? `👤 *A/C:* ${alvo.nome}\n` : ''
 
@@ -154,14 +218,18 @@ export async function POST(request: Request) {
         `• *Total de XMLs Arquivados:* ${totalXmls}`,
         resumo?.totalRelatorios ? `• *Relatórios Consolidados:* ${resumo.totalRelatorios}` : null,
         `• *Movimentação Contábil Geral:* ${formatCurrency(valorMovimentado)}`,
+        zipSizeMb ? `• *Tamanho do Pacote ZIP:* ${zipSizeMb} MB` : null,
         ``,
         `✅ *Status:* Todos os documentos foram auditados, organizados por modalidade sem pastas vazias e empacotados em conformidade contábil.`,
+        zipBuffer ? `\n📎 *Arquivo ZIP completo enviado logo em seguida na próxima mensagem!*` : null,
+        zipSignedUrl ? `🔗 *Link direto para download (7 dias):*\n${zipSignedUrl}` : null,
         ``,
         `━━━━━━━━━━━━━━━━━━━━━━━━`,
         `_HubFiscal é um produto Paratech Soluções 🤝 Tecnologia e parceria para manter sua empresa sempre protegida._`
       ].filter(Boolean).join('\n')
 
       try {
+        // Mensagem 1: Resumo contábil + Logo oficial
         await sendWhatsAppMessage({
           to: alvo.whatsapp,
           message: mensagem,
@@ -172,7 +240,57 @@ export async function POST(request: Request) {
           modelo: 'Fechamento Fiscal Completo',
           clienteId: cliente_id || undefined,
         })
-        enviados.push(`${alvo.nome} (${alvo.whatsapp})`)
+
+        // Mensagem 2: Envio do arquivo .ZIP real do fechamento como documento no WhatsApp
+        let zipAnexadoMsg = ''
+        if (zipBuffer && zipFilename) {
+          const usarBase64 = zipBuffer.length <= 28 * 1024 * 1024
+          try {
+            await sendWhatsAppDocument({
+              to: alvo.whatsapp,
+              fileBuffer: usarBase64 ? zipBuffer : undefined,
+              fileUrl: !usarBase64 ? (zipSignedUrl || undefined) : undefined,
+              fileName: zipFilename,
+              mimetype: 'application/zip',
+              caption: `📦 Pacote ZIP Fiscal Completo — ${nomeEmpresa || 'Empresa'} (${compFormatada})`,
+              remetente: 'Administrador (Manual)',
+              destinatarioTipo: alvo.tipo,
+              destinatarioNome: alvo.nome || nomeEmpresa || 'Destinatário',
+              motivo: `Anexo ZIP Fechamento (${compFormatada})`,
+              modelo: 'Fechamento Fiscal Completo (ZIP)',
+              clienteId: cliente_id || undefined,
+            })
+            zipAnexadoMsg = ' + ZIP anexado'
+          } catch (errDoc: any) {
+            // Fallback por URL caso base64 falhe por tamanho
+            if (zipSignedUrl && usarBase64) {
+              try {
+                await sendWhatsAppDocument({
+                  to: alvo.whatsapp,
+                  fileUrl: zipSignedUrl,
+                  fileName: zipFilename,
+                  mimetype: 'application/zip',
+                  caption: `📦 Pacote ZIP Fiscal Completo — ${nomeEmpresa || 'Empresa'} (${compFormatada})`,
+                  remetente: 'Administrador (Manual)',
+                  destinatarioTipo: alvo.tipo,
+                  destinatarioNome: alvo.nome || nomeEmpresa || 'Destinatário',
+                  motivo: `Anexo ZIP Fechamento (${compFormatada})`,
+                  modelo: 'Fechamento Fiscal Completo (ZIP)',
+                  clienteId: cliente_id || undefined,
+                })
+                zipAnexadoMsg = ' + ZIP anexado'
+              } catch (errUrlDoc: any) {
+                console.warn('Falha ao enviar ZIP em documento WhatsApp (link já foi na msg 1):', errUrlDoc?.message)
+                zipAnexadoMsg = ' (link ZIP enviado; anexo falhou: ' + (errUrlDoc?.message || '') + ')'
+              }
+            } else {
+              console.warn('Falha ao enviar documento ZIP WhatsApp:', errDoc?.message)
+              zipAnexadoMsg = ' (link ZIP enviado; anexo falhou)'
+            }
+          }
+        }
+
+        enviados.push(`${alvo.nome} (${alvo.whatsapp}${zipAnexadoMsg})`)
       } catch (errEnv: any) {
         falhas.push(`${alvo.whatsapp}: ${errEnv?.message || 'Erro'}`)
       }
