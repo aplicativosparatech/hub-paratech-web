@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef, useMemo } from 'react'
 import { createClient } from '@/utils/supabase/client'
-import { obterCompetenciaAtualBrasil, gerarOpcoesCompetenciaDinamicas } from '@/utils/dateBrasil'
+import { obterCompetenciaAnteriorBrasil, gerarOpcoesCompetenciaDinamicas } from '@/utils/dateBrasil'
 import { 
   Users, Building2, AlertTriangle, Receipt, BarChart3, MapPin, 
   Sparkles, ShieldCheck, ArrowRight, Calendar, Filter, Clock, 
@@ -50,7 +50,7 @@ export default function DashboardPage() {
     uf?: string
   }>>([])
   const [selectedClienteId, setSelectedClienteId] = useState<string>('')
-  const [mesCompetencia, setMesCompetencia] = useState<string>(() => obterCompetenciaAtualBrasil())
+  const [mesCompetencia, setMesCompetencia] = useState<string>(() => obterCompetenciaAnteriorBrasil())
   const [isFechamentoModalOpen, setIsFechamentoModalOpen] = useState(false)
   const [termoBuscaCliente, setTermoBuscaCliente] = useState('')
   const [isOpenBuscaCliente, setIsOpenBuscaCliente] = useState(false)

@@ -239,6 +239,19 @@ export function obterCompetenciaAtualBrasil(): string {
 }
 
 /**
+ * Retorna a competência do mês anterior no fuso oficial do Brasil (America/Sao_Paulo) no formato YYYY-MM.
+ * Ex: em Dezembro/2026 retorna '2026-11'.
+ */
+export function obterCompetenciaAnteriorBrasil(): string {
+  const atualStr = obterCompetenciaAtualBrasil()
+  const [anoStr, mesStr] = atualStr.split('-')
+  const anoAtual = parseInt(anoStr, 10)
+  const mesAtual = parseInt(mesStr, 10) // 1 a 12
+  const d = new Date(anoAtual, (mesAtual - 1) - 1, 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+/**
  * Gera dinamicamente uma lista dos últimos N meses de competência com base na data real do Brasil.
  * O mês corrente recebe o marcador "(Competência Atual)" e o anterior "(Mês Anterior)".
  */

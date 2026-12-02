@@ -6,7 +6,7 @@ import {
   FileSpreadsheet, FileCode, CheckSquare, Square, FolderArchive, 
   FolderSync, ArrowUpDown, Bookmark, Sparkles, Clock, Loader2,
   Calendar, Layers, ShieldCheck, ShieldAlert, FileX, Send, Mail, Phone, ChevronUp, ChevronDown,
-  Building2, Users, ExternalLink
+  Building2, Users, ExternalLink, MessageCircle
 } from 'lucide-react'
 import Link from 'next/link'
 import { createClient } from '@/utils/supabase/client'
@@ -80,6 +80,7 @@ export default function FechamentoFiscalModal({
 
   // Estados de Processamento e Progresso Real
   const [processando, setProcessando] = useState(false)
+  const [modoGeracao, setModoGeracao] = useState<'zip' | 'whatsapp' | null>(null)
   const [progressoPct, setProgressoPct] = useState(0)
   const [etapaTexto, setEtapaTexto] = useState('')
   const [tempoDecorrido, setTempoDecorrido] = useState(0)
@@ -112,6 +113,7 @@ export default function FechamentoFiscalModal({
   const timerRef = useRef<NodeJS.Timeout | null>(null)
   const lastZipBlobRef = useRef<Blob | null>(null)
   const lastZipNameRef = useRef<string>('')
+  const statusBannerRef = useRef<HTMLDivElement | null>(null)
   const storageKeyCliente = clienteId ? `${STORAGE_KEY}_${clienteId}` : STORAGE_KEY
 
   // Carrega preferências e executa diagnóstico inteligente da competência
@@ -497,8 +499,10 @@ export default function FechamentoFiscalModal({
   }
 
   // Executa o Fechamento Fiscal Completo
-  const handleExecutarFechamento = async () => {
+  const handleExecutarFechamento = async (opts?: { enviarWhatsapp?: boolean }) => {
+    const enviarViaWhatsappDireto = opts?.enviarWhatsapp === true
     setProcessando(true)
+    setModoGeracao(enviarViaWhatsappDireto ? 'whatsapp' : 'zip')
     setConcluido(false)
     setErroModal(null)
     setResumoZip(null)
@@ -506,6 +510,9 @@ export default function FechamentoFiscalModal({
     setProgressoPct(5)
     setEtapaTexto('1/4: Consultando documentos fiscais da competência...')
     setTempoDecorrido(0)
+    setTimeout(() => {
+      statusBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }, 50)
 
     // Inicia cronômetro
     timerRef.current = setInterval(() => {
@@ -871,7 +878,8 @@ export default function FechamentoFiscalModal({
       setConcluido(true)
 
       // Disparo imediato via WhatsApp ao gerar este fechamento (Resumo + ZIP em 2 mensagens)
-      if (prefs.dispararWhatsappAoGerar) {
+      const deveEnviarWhatsapp = enviarViaWhatsappDireto || prefs.dispararWhatsappAoGerar
+      if (deveEnviarWhatsapp) {
         const temNumeroManual = Boolean((prefs.envioWhatsapp || '').replace(/\D/g, ''))
         const temNumeroCadastrado = Boolean(destinatariosCadastrados?.whatsapps && destinatariosCadastrados.whatsapps.length > 0)
         if (temNumeroManual || temNumeroCadastrado) {
@@ -879,7 +887,9 @@ export default function FechamentoFiscalModal({
         } else {
           setWhatsappStatus({
             tipo: 'erro',
-            texto: 'Disparo de WhatsApp marcado, mas nenhum número foi informado nem encontrado na Contabilidade/Cliente.'
+            texto: enviarViaWhatsappDireto
+              ? 'ZIP gerado com sucesso, mas nenhum número de WhatsApp foi informado nem encontrado na Contabilidade/Cliente para o envio.'
+              : 'Disparo de WhatsApp marcado, mas nenhum número foi informado nem encontrado na Contabilidade/Cliente.'
           })
         }
       }
@@ -906,6 +916,7 @@ export default function FechamentoFiscalModal({
     } finally {
       if (timerRef.current) clearInterval(timerRef.current)
       setProcessando(false)
+      setModoGeracao(null)
     }
   }
 
@@ -949,7 +960,7 @@ export default function FechamentoFiscalModal({
 
           {/* BARRA DE PROGRESSO REAL (QUANDO PROCESSANDO OU CONCLUÍDO) */}
           {(processando || concluido) && (
-            <div className={`p-5 rounded-2xl border transition-all ${
+            <div ref={statusBannerRef} className={`p-5 rounded-2xl border transition-all ${
               concluido 
                 ? 'bg-emerald-50 border-emerald-200' 
                 : 'bg-indigo-50/70 border-indigo-200'
@@ -2176,11 +2187,11 @@ export default function FechamentoFiscalModal({
           </button>
 
           {/* Botões Recolher e Gerar Fechamento */}
-          <div className="flex items-center gap-2 w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={onClose}
-              disabled={processando}
+              disabled={processando || enviandoWhatsapp}
               className="flex-1 sm:flex-initial px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-100 transition disabled:opacity-50 flex items-center justify-center gap-1.5"
             >
               <ChevronUp size={15} />
@@ -2189,11 +2200,11 @@ export default function FechamentoFiscalModal({
 
             <button
               type="button"
-              onClick={handleExecutarFechamento}
-              disabled={processando}
+              onClick={() => handleExecutarFechamento()}
+              disabled={processando || enviandoWhatsapp}
               className="flex-1 sm:flex-initial px-5 py-2.5 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 text-white rounded-xl text-xs font-black shadow-md hover:shadow-lg transition flex items-center justify-center gap-2 disabled:opacity-50"
             >
-              {processando ? (
+              {processando && modoGeracao !== 'whatsapp' ? (
                 <>
                   <Loader2 size={15} className="animate-spin" />
                   Gerando Fechamento...
@@ -2202,6 +2213,26 @@ export default function FechamentoFiscalModal({
                 <>
                   <Download size={15} />
                   Gerar e Baixar Fechamento ZIP
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleExecutarFechamento({ enviarWhatsapp: true })}
+              disabled={processando || enviandoWhatsapp}
+              className="flex-1 sm:flex-initial px-5 py-2.5 bg-[#25D366] hover:bg-[#1ebe5d] text-white rounded-xl text-xs font-black shadow-md shadow-emerald-600/20 hover:shadow-lg transition flex items-center justify-center gap-2 disabled:opacity-50"
+              title="Gera o arquivo ZIP completo e envia imediatamente (Resumo + ZIP) via WhatsApp"
+            >
+              {(processando && modoGeracao === 'whatsapp') || enviandoWhatsapp ? (
+                <>
+                  <Loader2 size={15} className="animate-spin" />
+                  Gerando e Enviando...
+                </>
+              ) : (
+                <>
+                  <MessageCircle size={15} />
+                  Gerar ZIP e Enviar
                 </>
               )}
             </button>
