@@ -249,7 +249,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       message: is_ativo
-        ? `Padrão salvo e sincronizado! Fechamento automático todo dia ${diaNum}.`
+        ? `Padrão salvo e sincronizado! Fechamento automático todo dia ${diaNum} às 09:00.`
         : 'Padrão salvo e sincronizado com o cadastro do cliente.'
     })
 

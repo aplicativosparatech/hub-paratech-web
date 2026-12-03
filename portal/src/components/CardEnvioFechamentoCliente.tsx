@@ -130,7 +130,7 @@ export default function CardEnvioFechamentoCliente({
                         <span className="font-bold text-slate-800 truncate">{c.nome}</span>
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold shrink-0">
                           <Calendar size={10} />
-                          Todo dia {c.dia_envio}
+                          Todo dia {c.dia_envio} às 09:00
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">

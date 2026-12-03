@@ -316,7 +316,7 @@ export default function FechamentoFiscalModal({
       const canaisAtivos: string[] = []
       if (prefs.dispararWhatsappAoGerar && prefs.envioWhatsapp) canaisAtivos.push('WhatsApp ao gerar')
       if (prefs.dispararEmailAoGerar && prefs.envioEmail) canaisAtivos.push('E-mail ao gerar')
-      if (prefs.envioAutomaticoAtivo) canaisAtivos.push(`Agendado todo dia ${prefs.envioDiaMes}`)
+      if (prefs.envioAutomaticoAtivo) canaisAtivos.push(`Agendado todo dia ${prefs.envioDiaMes} às 09:00`)
 
       const msg = canaisAtivos.length > 0
         ? `Padrão Salvo! (${canaisAtivos.join(' • ')})`
@@ -2289,9 +2289,12 @@ export default function FechamentoFiscalModal({
                     className="w-full bg-white border border-slate-300 disabled:bg-slate-100 disabled:text-slate-400 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                   />
                   <span className="absolute right-3 top-2 text-[10px] text-slate-400 font-bold uppercase">
-                    todo dia
+                    todo dia às 09h
                   </span>
                 </div>
+                <span className="text-[10px] text-slate-500 block mt-1">
+                  Disparo automático às 09:00 (Brasília) • 20s entre mensagens
+                </span>
               </div>
 
               {/* WhatsApp */}

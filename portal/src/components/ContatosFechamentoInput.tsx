@@ -268,7 +268,7 @@ export default function ContatosFechamentoInput({
                     </span>
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
                       <Calendar size={10} />
-                      Todo dia {c.dia_envio}
+                      Todo dia {c.dia_envio} às 09:00
                     </span>
                   </div>
 

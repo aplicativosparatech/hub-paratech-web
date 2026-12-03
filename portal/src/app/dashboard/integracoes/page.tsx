@@ -2232,7 +2232,7 @@ export default function IntegracoesPage() {
                   <div className="flex items-center justify-end gap-1.5">
                     <span className={`w-2 h-2 rounded-full ${cronAtivo ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`}></span>
                     <span className={`text-xs font-bold ${cronAtivo ? 'text-emerald-700' : 'text-slate-500'}`}>
-                      {cronAtivo ? 'Ativo no Cron (08:00 Diário)' : 'Crons Desativados (Pausados)'}
+                      {cronAtivo ? 'Ativo no Cron (Automático)' : 'Crons Desativados (Pausados)'}
                     </span>
                   </div>
                   <span className="text-[11px] text-slate-400 block mt-0.5">

@@ -12,6 +12,8 @@ import {
 import { gerarZipFechamentoServer, salvarZipFechamentoStorage } from '@/utils/fechamentoZipServer'
 import { sincronizarTodasEntradasSefazCompetencia } from '@/utils/sefazDfeSyncHub'
 
+export const maxDuration = 900
+
 function formatCurrency(val: number) {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 }
@@ -23,11 +25,23 @@ export async function GET(request: Request) {
   const agoraSpStr = new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' })
   const agoraSp = new Date(agoraSpStr)
   const diaHoje = agoraSp.getDate()
+  const horaAtualSp = agoraSp.getHours()
   const hojeDataIso = agoraSp.toISOString().split('T')[0]
 
   const url = new URL(request.url)
   const forcar = url.searchParams.get('forcar') === 'true'
   const clienteIdFiltro = url.searchParams.get('cliente_id')
+
+  // Regra fixa de horário de disparo automático: 09:00 (Brasília)
+  if (!forcar && horaAtualSp < 9) {
+    return NextResponse.json({
+      success: true,
+      ignorado: true,
+      horario_fixo_disparo: '09:00 (America/Sao_Paulo)',
+      hora_atual_brasilia: `${String(horaAtualSp).padStart(2, '0')}:${String(agoraSp.getMinutes()).padStart(2, '0')}`,
+      motivo: 'Aguardando horário fixo das 09:00 (Brasília) para disparo dos fechamentos automáticos.'
+    })
+  }
 
   // Competência anterior (ex: em 01/12/2026 fecha 11/2026 -> '2026-11')
   const anoAtual = agoraSp.getFullYear()
@@ -243,7 +257,7 @@ export async function GET(request: Request) {
             `• *Total Movimentado:* ${formatCurrency(valorTotalMov)}`,
             zipPkg ? `• *Tamanho do Pacote ZIP:* ${zipPkg.sizeMb} MB` : null,
             ``,
-            `✅ *Automação Ativa:* Pacote fiscal consolidado automaticamente pelo HubFiscal todo dia ${w.dia_envio}.`,
+            `✅ *Automação Ativa:* Pacote fiscal consolidado automaticamente pelo HubFiscal todo dia ${w.dia_envio} às 09:00.`,
             zipPkg ? `\n📎 *O arquivo ZIP completo segue logo abaixo na próxima mensagem!*` : null,
             zipSignedUrl ? `🔗 *Link direto para download (7 dias):*\n${zipSignedUrl}` : null,
             ``,
@@ -408,6 +422,8 @@ export async function GET(request: Request) {
     return NextResponse.json({
       success: true,
       dia: diaHoje,
+      horario_fixo_disparo: '09:00 (America/Sao_Paulo)',
+      intervalo_whatsapp_segundos: 20,
       competencia: competenciaStr,
       agendamentos_processados: disparosRealizados.length,
       disparos: disparosRealizados
