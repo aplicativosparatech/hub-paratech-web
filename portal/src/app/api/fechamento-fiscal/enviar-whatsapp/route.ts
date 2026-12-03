@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { sendWhatsAppMessage, sendWhatsAppDocument } from '@/utils/whatsapp'
-import { normalizarWhatsappFechamento, resolverDestinatariosFechamento } from '@/utils/fechamentoContatos'
+import {
+  normalizarWhatsappFechamento,
+  resolverDestinatariosFechamento,
+  carregarFechamentosEnviados24h,
+  encontrarEnvio24hParaNumero,
+  gerarVariantesWhatsapp
+} from '@/utils/fechamentoContatos'
 import { gerarZipFechamentoServer, salvarZipFechamentoStorage } from '@/utils/fechamentoZipServer'
 import { gerarNomeZipFechamento } from '@/utils/fechamentoNome'
 
@@ -60,6 +66,16 @@ export async function POST(request: Request) {
 
     const alvosEnvio: Array<{ nome: string; whatsapp: string; tipo: 'cliente' | 'contabilidade' }> = []
     const numerosVistos = new Set<string>()
+    const adicionarAlvoSeUnico = (
+      alvo: { nome: string; whatsapp: string; tipo: 'cliente' | 'contabilidade' },
+      noInicio = false
+    ) => {
+      const variantes = gerarVariantesWhatsapp(alvo.whatsapp)
+      if (variantes.length === 0 || variantes.some(v => numerosVistos.has(v))) return
+      variantes.forEach(v => numerosVistos.add(v))
+      if (noInicio) alvosEnvio.unshift(alvo)
+      else alvosEnvio.push(alvo)
+    }
     let usarContabEfetivo = typeof usar_contabilidade === 'boolean' ? usar_contabilidade : true
     let usarPropriosEfetivo = typeof usar_proprios === 'boolean' ? usar_proprios : false
 
@@ -102,23 +118,19 @@ export async function POST(request: Request) {
           })
           for (const w of resolvidos.whatsappsUnicos) {
             if (w.origem === 'cliente') teveProprioResolvido = true
-            if (!numerosVistos.has(w.whatsapp)) {
-              numerosVistos.add(w.whatsapp)
-              alvosEnvio.push({
-                nome: w.nome,
-                whatsapp: w.whatsapp,
-                tipo: w.origem === 'contabilidade' ? 'contabilidade' : 'cliente'
-              })
-            }
+            adicionarAlvoSeUnico({
+              nome: w.nome,
+              whatsapp: w.whatsapp,
+              tipo: w.origem === 'contabilidade' ? 'contabilidade' : 'cliente'
+            })
           }
         }
 
         // Se marcou Contatos Próprios / Diferentes sem lista estruturada e sem número digitado, ou não encontrou nenhum outro alvo, usa WhatsApp do cliente
         if (cli.whatsapp && !numeroInformado && ((usarPropriosEfetivo && !teveProprioResolvido) || alvosEnvio.length === 0)) {
           const fallbackNum = normalizarWhatsappFechamento(cli.whatsapp)
-          if (fallbackNum && !numerosVistos.has(fallbackNum)) {
-            numerosVistos.add(fallbackNum)
-            alvosEnvio.push({
+          if (fallbackNum) {
+            adicionarAlvoSeUnico({
               nome: cli.nome_contato || nomeEmpresa || 'Responsável',
               whatsapp: fallbackNum,
               tipo: 'cliente'
@@ -130,19 +142,63 @@ export async function POST(request: Request) {
 
     // Se há número informado no painel e (Contatos Próprios está ativo OU Contabilidade não está ativa OU não veio flag), inclui sem duplicar
     const incluirManualPainel = typeof usar_proprios !== 'boolean' || usarPropriosEfetivo || !usarContabEfetivo
-    if (numeroInformado && incluirManualPainel && !numerosVistos.has(numeroInformado)) {
-      numerosVistos.add(numeroInformado)
-      alvosEnvio.unshift({
+    if (numeroInformado && incluirManualPainel) {
+      adicionarAlvoSeUnico({
         nome: nomeEmpresa || 'Responsável',
         whatsapp: numeroInformado,
         tipo: usarPropriosEfetivo ? 'cliente' : 'contabilidade'
-      })
+      }, true)
     }
 
     if (alvosEnvio.length === 0) {
       return NextResponse.json({
         error: 'Nenhum número de WhatsApp válido foi informado nem encontrado nas configurações da Contabilidade/Cliente.'
       }, { status: 400 })
+    }
+
+    // Bloqueio anti-duplicidade (últimas 24 horas): cancela envio para números que já receberam este fechamento recentemente
+    const enviadosUltimas24h = await carregarFechamentosEnviados24h({
+      supabase,
+      clienteId: cliente_id || null,
+      porCliente: false
+    })
+
+    const alvosPermitidos: typeof alvosEnvio = []
+    const canceladosDuplicidade: Array<{ nome: string; whatsapp: string; ultimo_envio_em: string }> = []
+
+    for (const alvo of alvosEnvio) {
+      const ultimoEnvio = encontrarEnvio24hParaNumero(enviadosUltimas24h, alvo.whatsapp)
+      if (ultimoEnvio) {
+        canceladosDuplicidade.push({
+          nome: alvo.nome,
+          whatsapp: alvo.whatsapp,
+          ultimo_envio_em: ultimoEnvio
+        })
+      } else {
+        alvosPermitidos.push(alvo)
+      }
+    }
+
+    if (alvosPermitidos.length === 0) {
+      const resumoCancelados = canceladosDuplicidade
+        .map(c => {
+          const dtFmt = new Date(c.ultimo_envio_em).toLocaleString('pt-BR', {
+            timeZone: 'America/Sao_Paulo',
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit'
+          })
+          return `${c.nome} (${c.whatsapp}, enviado em ${dtFmt})`
+        })
+        .join(', ')
+
+      return NextResponse.json({
+        success: false,
+        cancelado_duplicidade: true,
+        error: `Envio cancelado para evitar duplicidade: já houve envio de fechamento nas últimas 24 horas para ${resumoCancelados}.`,
+        cancelados_duplicidade: canceladosDuplicidade
+      }, { status: 409 })
     }
 
     // Formata competência
@@ -227,7 +283,7 @@ export async function POST(request: Request) {
 
     const zipSizeMb = zipBuffer ? (zipBuffer.length / (1024 * 1024)).toFixed(2) : null
 
-    for (const alvo of alvosEnvio) {
+    for (const alvo of alvosPermitidos) {
       const saudacao = alvo.nome && alvo.nome !== nomeEmpresa ? `👤 *A/C:* ${alvo.nome}\n` : ''
 
       const mensagem = [
@@ -330,12 +386,17 @@ export async function POST(request: Request) {
       throw new Error(`Falha ao disparar para o(s) destinatário(s): ${falhas.join(' | ')}`)
     }
 
+    const sufixoCancelados = canceladosDuplicidade.length > 0
+      ? ` (${canceladosDuplicidade.length} envio(s) cancelado(s) por anti-duplicidade 24h: ${canceladosDuplicidade.map(c => c.whatsapp).join(', ')})`
+      : ''
+
     return NextResponse.json({
       success: true,
-      message: enviados.length === 1
+      message: (enviados.length === 1
         ? `Fechamento Fiscal enviado com sucesso para ${enviados[0]}!`
-        : `Fechamento Fiscal enviado com sucesso para ${enviados.length} destinatário(s): ${enviados.join(', ')}!`,
+        : `Fechamento Fiscal enviado com sucesso para ${enviados.length} destinatário(s): ${enviados.join(', ')}!`) + sufixoCancelados,
       destinatarios: enviados,
+      cancelados_duplicidade: canceladosDuplicidade,
       falhas
     })
 

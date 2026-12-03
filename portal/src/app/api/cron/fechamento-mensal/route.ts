@@ -3,7 +3,12 @@ import { createAdminClient } from '@/utils/supabase/admin'
 import { sendWhatsAppMessage, sendWhatsAppDocument } from '@/utils/whatsapp'
 import { sendEmail } from '@/utils/email'
 import { obterIntervaloMesBrasil } from '@/utils/dateBrasil'
-import { resolverDestinatariosFechamento } from '@/utils/fechamentoContatos'
+import {
+  resolverDestinatariosFechamento,
+  carregarFechamentosEnviados24h,
+  encontrarEnvio24hParaNumero,
+  gerarVariantesWhatsapp
+} from '@/utils/fechamentoContatos'
 import { gerarZipFechamentoServer, salvarZipFechamentoStorage } from '@/utils/fechamentoZipServer'
 import { sincronizarTodasEntradasSefazCompetencia } from '@/utils/sefazDfeSyncHub'
 
@@ -62,12 +67,12 @@ export async function GET(request: Request) {
       queryClientes = queryClientes.eq('id', clienteIdFiltro)
     }
 
-    const [clientesRes, contabRes, agendamentosRes, resendRes, logsRes] = await Promise.all([
+    const [clientesRes, contabRes, agendamentosRes, resendRes, jaEnviados24h] = await Promise.all([
       queryClientes,
       supabase.from('contabilidades').select('id, razao_social, nome_fantasia, nome_responsavel, whatsapp, email_contato, whatsapp_arquivos_fiscais, email_arquivos_fiscais, receber_arquivos_whatsapp, receber_arquivos_email, admin_permite_envio_whatsapp, admin_permite_envio_email, contatos_fechamento'),
       supabase.from('integracoes').select('*').eq('tipo', 'fechamento_agendamento'),
       supabase.from('integracoes').select('is_ativo, credenciais').eq('tipo', 'email').eq('provedor', 'resend').maybeSingle(),
-      supabase.from('whatsapp_logs').select('cliente_id, destinatario_numero, status').eq('modelo', 'Fechamento Fiscal Mensal').eq('status', 'sucesso').gte('created_at', `${hojeDataIso}T00:00:00.000Z`)
+      carregarFechamentosEnviados24h({ supabase, porCliente: true })
     ])
 
     const clientes = clientesRes.data || []
@@ -83,16 +88,6 @@ export async function GET(request: Request) {
     }
 
     const resendAtivo = Boolean(resendRes.data?.is_ativo && resendRes.data?.credenciais?.api_key)
-
-    // Controle anti-duplicidade diário por (cliente_id + telefone)
-    const jaEnviadosHoje = new Set<string>()
-    if (!forcar && logsRes.data) {
-      for (const lg of logsRes.data) {
-        if (lg.cliente_id && lg.destinatario_numero) {
-          jaEnviadosHoje.add(`${lg.cliente_id}__${lg.destinatario_numero.replace(/\D/g, '')}`)
-        }
-      }
-    }
 
     const disparosRealizados: any[] = []
     const { startDate: inicioMes, endDate: fimMes } = obterIntervaloMesBrasil(competenciaStr)
@@ -117,6 +112,30 @@ export async function GET(request: Request) {
       }
 
       const nomeEmpresa = cliente.nome_fantasia || cliente.razao_social
+
+      // Verifica anti-duplicidade das últimas 24 horas para cada número antes de sincronizar/empacotar ZIP
+      const wppsParaEnviar: typeof wppsDoDia = []
+      if (wppGlobalAtivo) {
+        for (const w of wppsDoDia) {
+          const envioRecente = encontrarEnvio24hParaNumero(jaEnviados24h, w.whatsapp, cliente.id)
+          if (envioRecente) {
+            disparosRealizados.push({
+              canal: 'whatsapp',
+              cliente: nomeEmpresa,
+              responsavel: w.nome,
+              destino: w.whatsapp,
+              status: 'cancelado_duplicidade_24h',
+              ultimo_envio_em: envioRecente
+            })
+          } else {
+            wppsParaEnviar.push(w)
+          }
+        }
+      }
+
+      if (wppsParaEnviar.length === 0 && (!resendAtivo || emailsDoDia.length === 0)) {
+        continue
+      }
 
       // Quando o toggle "Trazer notas de entrada da SEFAZ para o Hub" estiver ativo, sincroniza DF-e + Ciência antes de apurar entradas
       const trazerEntradasSefaz = Boolean(agendamento?.credenciais?.relatorios?.trazerEntradasSefazParaHub)
@@ -181,17 +200,16 @@ export async function GET(request: Request) {
         console.warn(`[Cron Fechamento] Erro ao gerar ZIP de ${nomeEmpresa}:`, errZip?.message)
       }
 
-      // 1. Disparos de WhatsApp para o dia de hoje
+      // 1. Disparos de WhatsApp para o dia de hoje (apenas números sem envio nas últimas 24h)
       if (wppGlobalAtivo) {
-        for (const w of wppsDoDia) {
-          const chaveDup = `${cliente.id}__${w.whatsapp}`
-          if (jaEnviadosHoje.has(chaveDup) && !forcar) {
+        for (const w of wppsParaEnviar) {
+          if (encontrarEnvio24hParaNumero(jaEnviados24h, w.whatsapp, cliente.id)) {
             disparosRealizados.push({
               canal: 'whatsapp',
               cliente: nomeEmpresa,
               responsavel: w.nome,
               destino: w.whatsapp,
-              status: 'ja_enviado_hoje'
+              status: 'cancelado_duplicidade_24h'
             })
             continue
           }
@@ -282,7 +300,10 @@ export async function GET(request: Request) {
               }
             }
 
-            jaEnviadosHoje.add(chaveDup)
+            const agoraIso = new Date().toISOString()
+            for (const v of gerarVariantesWhatsapp(w.whatsapp)) {
+              jaEnviados24h.set(`${cliente.id}__${v}`, agoraIso)
+            }
 
             disparosRealizados.push({
               canal: 'whatsapp',

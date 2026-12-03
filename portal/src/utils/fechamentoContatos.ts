@@ -211,3 +211,91 @@ export function resolverDestinatariosFechamento(params: {
     emailsUnicos
   }
 }
+
+export const JANELA_ANTIDUPLICIDADE_FECHAMENTO_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Gera variantes equivalentes de um telefone brasileiro (com/sem DDI 55 e com/sem 9º dígito)
+ * para garantir comparação exata contra logs gravados anteriormente.
+ */
+export function gerarVariantesWhatsapp(raw?: string | null): string[] {
+  const norm = normalizarWhatsappFechamento(raw)
+  if (!norm) return []
+
+  const set = new Set<string>([norm])
+  if (norm.startsWith('55') && norm.length >= 12) {
+    set.add(norm.slice(2))
+    const ddd = norm.slice(2, 4)
+    const rest = norm.slice(4)
+    if (rest.length === 9 && rest.startsWith('9')) {
+      set.add(`55${ddd}${rest.slice(1)}`)
+      set.add(`${ddd}${rest.slice(1)}`)
+    } else if (rest.length === 8 && ['6', '7', '8', '9'].includes(rest[0])) {
+      set.add(`55${ddd}9${rest}`)
+      set.add(`${ddd}9${rest}`)
+    }
+  }
+  return Array.from(set)
+}
+
+/**
+ * Consulta no banco (`whatsapp_logs`) quais números já receberam fechamento fiscal
+ * com sucesso nas últimas 24 horas para evitar envio em duplicidade.
+ * Retorna Map chaveado por variante do número (ou `${cliente_id}__${variante}` quando `porCliente=true`).
+ */
+export async function carregarFechamentosEnviados24h(params: {
+  supabase: any
+  clienteId?: string | null
+  porCliente?: boolean
+  agoraMs?: number
+}): Promise<Map<string, string>> {
+  const { supabase, clienteId, porCliente = false, agoraMs = Date.now() } = params
+  const cutoff24hIso = new Date(agoraMs - JANELA_ANTIDUPLICIDADE_FECHAMENTO_MS).toISOString()
+
+  let query = supabase
+    .from('whatsapp_logs')
+    .select('cliente_id, destinatario_numero, created_at')
+    .eq('status', 'sucesso')
+    .ilike('modelo', 'Fechamento Fiscal%')
+    .gte('created_at', cutoff24hIso)
+    .order('created_at', { ascending: false })
+
+  if (clienteId) {
+    query = query.eq('cliente_id', clienteId)
+  }
+
+  const { data } = await query
+  const mapa = new Map<string, string>()
+
+  for (const row of data || []) {
+    const variantes = gerarVariantesWhatsapp(row.destinatario_numero)
+    for (const v of variantes) {
+      const chave = porCliente && row.cliente_id ? `${row.cliente_id}__${v}` : v
+      if (!mapa.has(chave) && row.created_at) {
+        mapa.set(chave, row.created_at)
+      }
+    }
+  }
+
+  return mapa
+}
+
+/**
+ * Busca a data/hora do último envio nas últimas 24h caso o número (em qualquer variante) já tenha sido atendido.
+ */
+export function encontrarEnvio24hParaNumero(
+  mapa: Map<string, string>,
+  numero: string,
+  clienteId?: string | null
+): string | null {
+  const variantes = gerarVariantesWhatsapp(numero)
+  for (const v of variantes) {
+    if (clienteId) {
+      const comCliente = mapa.get(`${clienteId}__${v}`)
+      if (comCliente) return comCliente
+    }
+    const direto = mapa.get(v)
+    if (direto) return direto
+  }
+  return null
+}

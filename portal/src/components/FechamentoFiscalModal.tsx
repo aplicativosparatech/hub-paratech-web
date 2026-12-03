@@ -348,7 +348,7 @@ export default function FechamentoFiscalModal({
         tipo: 'erro',
         texto: 'Por favor, marque ao menos uma opção de destinatário ou informe o número de WhatsApp.'
       })
-      return
+      return false
     }
 
     const zipParaEnvio = zipBlobParam || lastZipBlobRef.current
@@ -408,6 +408,13 @@ export default function FechamentoFiscalModal({
       }
 
       const data = await res.json()
+      if (data?.cancelado_duplicidade) {
+        setWhatsappStatus({
+          tipo: 'erro',
+          texto: data.error || 'Envio cancelado para evitar duplicidade: já enviado nas últimas 24 horas.'
+        })
+        return false
+      }
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Falha ao enviar mensagem pela API do WhatsApp.')
       }
@@ -416,12 +423,14 @@ export default function FechamentoFiscalModal({
         tipo: 'sucesso',
         texto: data.message || `Resumo e ZIP do Fechamento Fiscal enviados com sucesso via WhatsApp!`
       })
+      return true
     } catch (err: any) {
       console.error('Falha no envio WhatsApp:', err)
       setWhatsappStatus({
         tipo: 'erro',
         texto: err.message || 'Erro de comunicação com a API do WhatsApp. Verifique se o gateway está ativo em Configurações > Integrações.'
       })
+      return false
     } finally {
       setEnviandoWhatsapp(false)
     }
@@ -962,9 +971,13 @@ export default function FechamentoFiscalModal({
           destinatariosCadastrados?.contatos_proprios?.some(c => Boolean(c.whatsapp))
         )
         if (temNumeroManual || temContabWpp || temProprioWpp || usarPropriosDash) {
-          await handleEnviarWhatsapp(resumoParaWhatsApp, empresa, zipBlob, nomeZip)
+          const envioOk = await handleEnviarWhatsapp(resumoParaWhatsApp, empresa, zipBlob, nomeZip)
           if (enviarViaWhatsappDireto) {
-            setEtapaTexto('Concluído! Pacote ZIP gerado e enviado pelo WhatsApp.')
+            setEtapaTexto(
+              envioOk
+                ? 'Concluído! Pacote ZIP gerado e enviado pelo WhatsApp.'
+                : 'Pacote ZIP gerado! Envio pelo WhatsApp cancelado/não concluído (veja o aviso abaixo).'
+            )
           }
         } else {
           setWhatsappStatus({
