@@ -75,6 +75,7 @@ export default function FechamentoFiscalModal({
     contatos_proprios?: Array<{ nome: string; whatsapp: string; email: string; dia_envio: number }>
     whatsapps: Array<{ nome: string; whatsapp: string; dia_envio: number; origem: string }>
     emails: Array<{ nome: string; email: string; dia_envio: number; origem: string }>
+    sem_conexao_fiscal?: boolean
   } | null>(null)
   const [usarContabilidadeDash, setUsarContabilidadeDash] = useState<boolean>(true)
   const [usarPropriosDash, setUsarPropriosDash] = useState<boolean>(false)
@@ -961,52 +962,69 @@ export default function FechamentoFiscalModal({
       // Disparo imediato via WhatsApp ao gerar este fechamento (Resumo + ZIP em 2 mensagens)
       const deveEnviarWhatsapp = enviarViaWhatsappDireto || prefs.dispararWhatsappAoGerar
       if (deveEnviarWhatsapp) {
-        const temNumeroManual = Boolean((prefs.envioWhatsapp || '').replace(/\D/g, ''))
-        const temContabWpp = Boolean(
-          usarContabilidadeDash &&
-          destinatariosCadastrados?.contatos_contabilidade?.some(c => Boolean(c.whatsapp))
-        )
-        const temProprioWpp = Boolean(
-          usarPropriosDash &&
-          destinatariosCadastrados?.contatos_proprios?.some(c => Boolean(c.whatsapp))
-        )
-        if (temNumeroManual || temContabWpp || temProprioWpp || usarPropriosDash) {
-          const envioOk = await handleEnviarWhatsapp(resumoParaWhatsApp, empresa, zipBlob, nomeZip)
-          if (enviarViaWhatsappDireto) {
-            setEtapaTexto(
-              envioOk
-                ? 'Concluído! Pacote ZIP gerado e enviado pelo WhatsApp.'
-                : 'Pacote ZIP gerado! Envio pelo WhatsApp cancelado/não concluído (veja o aviso abaixo).'
-            )
-          }
-        } else {
+        if (destinatariosCadastrados?.sem_conexao_fiscal) {
           setWhatsappStatus({
             tipo: 'erro',
-            texto: enviarViaWhatsappDireto
-              ? 'ZIP gerado com sucesso, mas nenhum número de WhatsApp foi informado nem encontrado na Contabilidade/Cliente para o envio.'
-              : 'Disparo de WhatsApp marcado, mas nenhum número foi informado nem encontrado na Contabilidade/Cliente.'
+            texto: 'Envio bloqueado: este cliente está marcado como "Sem Conexão Fiscal" no cadastro.'
           })
+          if (enviarViaWhatsappDireto) {
+            setEtapaTexto('Pacote ZIP gerado! Envio pelo WhatsApp bloqueado ("Sem Conexão Fiscal").')
+          }
+        } else {
+          const temNumeroManual = Boolean((prefs.envioWhatsapp || '').replace(/\D/g, ''))
+          const temContabWpp = Boolean(
+            usarContabilidadeDash &&
+            destinatariosCadastrados?.contatos_contabilidade?.some(c => Boolean(c.whatsapp))
+          )
+          const temProprioWpp = Boolean(
+            usarPropriosDash &&
+            destinatariosCadastrados?.contatos_proprios?.some(c => Boolean(c.whatsapp))
+          )
+          if (temNumeroManual || temContabWpp || temProprioWpp || usarPropriosDash) {
+            const envioOk = await handleEnviarWhatsapp(resumoParaWhatsApp, empresa, zipBlob, nomeZip)
+            if (enviarViaWhatsappDireto) {
+              setEtapaTexto(
+                envioOk
+                  ? 'Concluído! Pacote ZIP gerado e enviado pelo WhatsApp.'
+                  : 'Pacote ZIP gerado! Envio pelo WhatsApp cancelado/não concluído (veja o aviso abaixo).'
+              )
+            }
+          } else {
+            setWhatsappStatus({
+              tipo: 'erro',
+              texto: enviarViaWhatsappDireto
+                ? 'ZIP gerado com sucesso, mas nenhum número de WhatsApp foi informado nem encontrado na Contabilidade/Cliente para o envio.'
+                : 'Disparo de WhatsApp marcado, mas nenhum número foi informado nem encontrado na Contabilidade/Cliente.'
+            })
+          }
         }
       }
 
       // Disparo imediato via E-mail ao gerar este fechamento (HTML + ZIP anexo)
       if (!enviarViaWhatsappDireto && prefs.dispararEmailAoGerar) {
-        const temEmailManual = Boolean((prefs.envioEmail || '').includes('@'))
-        const temContabEmail = Boolean(
-          usarContabilidadeDash &&
-          destinatariosCadastrados?.contatos_contabilidade?.some(c => Boolean(c.email && c.email.includes('@')))
-        )
-        const temProprioEmail = Boolean(
-          usarPropriosDash &&
-          destinatariosCadastrados?.contatos_proprios?.some(c => Boolean(c.email && c.email.includes('@')))
-        )
-        if (temEmailManual || temContabEmail || temProprioEmail || usarPropriosDash) {
-          await handleEnviarEmail(resumoParaWhatsApp, empresa, zipBlob, nomeZip)
-        } else {
+        if (destinatariosCadastrados?.sem_conexao_fiscal) {
           setEmailStatus({
             tipo: 'erro',
-            texto: 'Disparo de E-mail marcado, mas nenhum endereço válido foi informado nem encontrado na Contabilidade/Cliente.'
+            texto: 'Envio bloqueado: este cliente está marcado como "Sem Conexão Fiscal" no cadastro.'
           })
+        } else {
+          const temEmailManual = Boolean((prefs.envioEmail || '').includes('@'))
+          const temContabEmail = Boolean(
+            usarContabilidadeDash &&
+            destinatariosCadastrados?.contatos_contabilidade?.some(c => Boolean(c.email && c.email.includes('@')))
+          )
+          const temProprioEmail = Boolean(
+            usarPropriosDash &&
+            destinatariosCadastrados?.contatos_proprios?.some(c => Boolean(c.email && c.email.includes('@')))
+          )
+          if (temEmailManual || temContabEmail || temProprioEmail || usarPropriosDash) {
+            await handleEnviarEmail(resumoParaWhatsApp, empresa, zipBlob, nomeZip)
+          } else {
+            setEmailStatus({
+              tipo: 'erro',
+              texto: 'Disparo de E-mail marcado, mas nenhum endereço válido foi informado nem encontrado na Contabilidade/Cliente.'
+            })
+          }
         }
       }
 
@@ -2141,6 +2159,18 @@ export default function FechamentoFiscalModal({
             <p className="text-[11px] text-slate-500 leading-tight">
               O sistema consolida os XMLs e relatórios fiscais do mês anterior e transmite automaticamente pelo WhatsApp e E-mail (propagando alterações nos dois sentidos com o cadastro do cliente).
             </p>
+
+            {destinatariosCadastrados?.sem_conexao_fiscal && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start gap-2">
+                <AlertTriangle size={15} className="text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <strong className="block text-amber-950">Cliente marcado como &quot;Sem Conexão Fiscal&quot;</strong>
+                  <span>
+                    O envio de fechamentos contábeis (WhatsApp e E-mail) e os avisos fiscais estão bloqueados no cadastro desta empresa. Desmarque a opção &quot;Sem Conexão Fiscal&quot; no cadastro do cliente para liberar os disparos.
+                  </span>
+                </div>
+              </div>
+            )}
 
             {/* SELEÇÃO DE DESTINATÁRIOS: CONTABILIDADE E/OU PRÓPRIOS DO CLIENTE */}
             <div className="p-3 bg-white/90 border border-indigo-100 rounded-xl space-y-2.5">

@@ -637,6 +637,11 @@ export default function ClientesPage() {
                           🏢 {c.ramo_atividade}
                         </div>
                       )}
+                      {c.sem_conexao_fiscal && (
+                        <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                          Sem Conexão Fiscal
+                        </span>
+                      )}
                     </td>
                     <td className="p-4 text-slate-600 text-xs">
                       <div className="font-mono font-medium text-slate-800">{formatarCnpjCpf(c.cnpj) || c.cnpj}</div>

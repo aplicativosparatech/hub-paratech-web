@@ -60,7 +60,7 @@ export async function GET(request: Request) {
     // 1. Busca todos os clientes ativos, todas as contabilidades e todos os agendamentos manuais
     let queryClientes = supabase
       .from('clientes')
-      .select('id, razao_social, nome_fantasia, nome_contato, cnpj, whatsapp, email_fiscal, is_ativo, contabilidade_id, fechamento_usar_contabilidade, fechamento_usar_proprios, contatos_fechamento')
+      .select('id, razao_social, nome_fantasia, nome_contato, cnpj, whatsapp, email_fiscal, is_ativo, sem_conexao_fiscal, contabilidade_id, fechamento_usar_contabilidade, fechamento_usar_proprios, contatos_fechamento')
       .eq('is_ativo', true)
 
     if (clienteIdFiltro) {
@@ -93,6 +93,15 @@ export async function GET(request: Request) {
     const { startDate: inicioMes, endDate: fimMes } = obterIntervaloMesBrasil(competenciaStr)
 
     for (const cliente of clientes) {
+      if (cliente.sem_conexao_fiscal) {
+        disparosRealizados.push({
+          canal: 'geral',
+          cliente: cliente.nome_fantasia || cliente.razao_social,
+          status: 'bloqueado_sem_conexao_fiscal'
+        })
+        continue
+      }
+
       const contabilidade = cliente.contabilidade_id ? contabilidadesMap.get(cliente.contabilidade_id) : null
       const agendamento = agendamentosMap.get(cliente.id)
 

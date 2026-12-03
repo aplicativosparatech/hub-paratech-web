@@ -16,6 +16,7 @@ interface CardEnvioFechamentoClienteProps {
   contatosProprios: ContatoFechamentoContabil[]
   onChangeContatosProprios: (contatos: ContatoFechamentoContabil[]) => void
   contabilidadeSelecionada?: any
+  semConexaoFiscal?: boolean
 }
 
 export default function CardEnvioFechamentoCliente({
@@ -25,7 +26,8 @@ export default function CardEnvioFechamentoCliente({
   onChangeUsarProprios,
   contatosProprios,
   onChangeContatosProprios,
-  contabilidadeSelecionada
+  contabilidadeSelecionada,
+  semConexaoFiscal = false
 }: CardEnvioFechamentoClienteProps) {
   const contatosContab = contabilidadeSelecionada
     ? resolverContatosContabilidade(contabilidadeSelecionada)
@@ -37,6 +39,17 @@ export default function CardEnvioFechamentoCliente({
 
   return (
     <div className="space-y-5">
+      {semConexaoFiscal && (
+        <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs">
+          <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <strong className="block text-amber-950">Cliente marcado como &quot;Sem Conexão Fiscal&quot;</strong>
+            <span>
+              Enquanto esta opção estiver ativa no cadastro da empresa, todos os envios de fechamentos contábeis (WhatsApp e E-mail) para os contatos abaixo e os avisos de emissão de notas fiscais ficarão bloqueados.
+            </span>
+          </div>
+        </div>
+      )}
       {/* Status Geral de Seleção */}
       <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
         <span className="text-xs text-slate-600 font-medium">

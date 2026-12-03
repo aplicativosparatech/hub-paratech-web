@@ -82,9 +82,17 @@ export async function POST(request: Request) {
     if (cliente_id) {
       const { data: cli } = await supabase
         .from('clientes')
-        .select('id, razao_social, nome_fantasia, nome_contato, cnpj, whatsapp, contabilidade_id, fechamento_usar_contabilidade, fechamento_usar_proprios, contatos_fechamento')
+        .select('id, razao_social, nome_fantasia, nome_contato, cnpj, whatsapp, contabilidade_id, fechamento_usar_contabilidade, fechamento_usar_proprios, contatos_fechamento, sem_conexao_fiscal')
         .eq('id', cliente_id)
         .maybeSingle()
+
+      if (cli?.sem_conexao_fiscal) {
+        return NextResponse.json({
+          success: false,
+          bloqueado_sem_conexao_fiscal: true,
+          error: 'Envio bloqueado: este cliente está marcado como "Sem Conexão Fiscal" no cadastro.'
+        }, { status: 403 })
+      }
 
       if (cli) {
         if (!nomeEmpresa) nomeEmpresa = cli.nome_fantasia || cli.razao_social

@@ -343,10 +343,10 @@ export async function GET(request: Request) {
       }
     }
 
-    // 5. ALERTA DE VENCIMENTO DO CERTIFICADO DIGITAL A1 (Apenas clientes ATIVOS, 45 dias antes)
+    // 5. ALERTA DE VENCIMENTO DO CERTIFICADO DIGITAL A1 (Apenas clientes ATIVOS e com conexão fiscal, 45 dias antes)
     const { data: clientesComCert } = await supabase
       .from('clientes')
-      .select('id, razao_social, nome_fantasia, whatsapp, certificado_validade, contabilidade_id')
+      .select('id, razao_social, nome_fantasia, whatsapp, certificado_validade, contabilidade_id, sem_conexao_fiscal')
       .eq('is_ativo', true)
       .not('certificado_validade', 'is', null)
 
@@ -362,7 +362,7 @@ export async function GET(request: Request) {
     const contabMap = new Map((todasContabs || []).map(c => [c.id, c]))
 
     for (const cli of clientesComCert || []) {
-      if (!cli.certificado_validade) continue
+      if (!cli.certificado_validade || cli.sem_conexao_fiscal) continue
       const cliConfig = configMap.get(cli.id)
 
       if (cliConfig?.avisar_whatsapp_certificado === false) continue

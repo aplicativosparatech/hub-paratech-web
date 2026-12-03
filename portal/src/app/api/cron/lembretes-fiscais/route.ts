@@ -175,7 +175,7 @@ async function handleLembretesFiscais(request: Request) {
     // 2. Busca os clientes ativos com contatos de faturamento e responsáveis
     let query = supabase
       .from('clientes')
-      .select('id, razao_social, nome_fantasia, nome_contato, cnpj, whatsapp, whatsapp_cobranca, is_ativo')
+      .select('id, razao_social, nome_fantasia, nome_contato, cnpj, whatsapp, whatsapp_cobranca, is_ativo, sem_conexao_fiscal')
       .eq('is_ativo', true)
 
     if (clienteIdFiltro) {
@@ -231,6 +231,16 @@ async function handleLembretesFiscais(request: Request) {
 
     for (const cliente of clientes) {
       const nomeEmpresa = (cliente.nome_fantasia || cliente.razao_social || 'Cliente').trim()
+
+      if (cliente.sem_conexao_fiscal) {
+        resultados.push({
+          cliente_id: cliente.id,
+          nome: nomeEmpresa,
+          status: 'bloqueado_sem_conexao_fiscal',
+          tipo: tipoEfetivo
+        })
+        continue
+      }
 
       // Prioriza contatos de faturamento (whatsapp_cobranca); se vazio, usa o principal
       const contatos = extrairContatosWhatsapp(

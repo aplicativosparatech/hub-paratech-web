@@ -28,7 +28,7 @@ export async function GET(request: Request) {
         .maybeSingle(),
       supabase
         .from('clientes')
-        .select('id, razao_social, nome_fantasia, nome_contato, whatsapp, email_fiscal, contabilidade_id, fechamento_usar_contabilidade, fechamento_usar_proprios, contatos_fechamento')
+        .select('id, razao_social, nome_fantasia, nome_contato, whatsapp, email_fiscal, contabilidade_id, fechamento_usar_contabilidade, fechamento_usar_proprios, contatos_fechamento, sem_conexao_fiscal')
         .eq('id', clienteId)
         .maybeSingle()
     ])
@@ -61,6 +61,7 @@ export async function GET(request: Request) {
     })
 
     const destinatarios_cadastrados = {
+      sem_conexao_fiscal: Boolean(cliente?.sem_conexao_fiscal),
       usar_contabilidade: cliente?.fechamento_usar_contabilidade ?? true,
       usar_proprios: cliente?.fechamento_usar_proprios ?? false,
       contabilidade_nome: contabilidade ? (contabilidade.nome_fantasia || contabilidade.razao_social) : null,

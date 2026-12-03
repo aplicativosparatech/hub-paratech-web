@@ -127,6 +127,7 @@ export default function NovoClientePage() {
     dias_carencia: '',
     is_ativo: true,
     is_associacao: false,
+    sem_conexao_fiscal: false,
     cep: '',
     logradouro: '',
     numero: '',
@@ -598,6 +599,7 @@ export default function NovoClientePage() {
       periodo_cobranca: formData.periodo_cobranca || 'mensal',
       is_ativo: formData.is_ativo,
       is_associacao: Boolean(formData.is_associacao),
+      sem_conexao_fiscal: Boolean(formData.sem_conexao_fiscal),
       dia_vencimento: parseInt(String(formData.dia_vencimento)) || 10,
       valor_mensalidade: parseValorDecimal(clienteData.valor_mensalidade),
       custo: parseValorDecimal(clienteData.custo),
@@ -997,6 +999,32 @@ export default function NovoClientePage() {
                   className="sr-only peer" 
                 />
                 <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
+              </label>
+            </div>
+
+            {/* Sem Conexão Fiscal toggle */}
+            <div className={`md:col-span-2 lg:col-span-3 p-4 rounded-2xl border flex items-start sm:items-center justify-between gap-4 transition ${
+              formData.sem_conexao_fiscal
+                ? 'bg-amber-50/80 border-amber-300'
+                : 'bg-slate-50 border-slate-200'
+            }`}>
+              <div className="space-y-0.5">
+                <label className="text-sm font-bold text-slate-900 flex items-center gap-2 cursor-pointer">
+                  <ShieldAlert className={`w-4 h-4 ${formData.sem_conexao_fiscal ? 'text-amber-600' : 'text-slate-500'}`} />
+                  Sem Conexão Fiscal
+                </label>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Marque esta opção caso este cliente não utilize conexão fiscal integrada com o Hub. Quando ativado, <strong>bloqueia o envio automático e manual de fechamentos contábeis</strong> (WhatsApp e E-mail) para os contatos cadastrados e também <strong>suspende os avisos e lembretes de emissão de notas fiscais</strong>.
+                </p>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={formData.sem_conexao_fiscal}
+                  onChange={e => setFormData({ ...formData, sem_conexao_fiscal: e.target.checked })}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-600"></div>
               </label>
             </div>
 
@@ -1463,7 +1491,11 @@ export default function NovoClientePage() {
           isOpen={openCards.fechamentoContabil}
           onToggle={() => toggleCard('fechamentoContabil')}
           badge={
-            formData.fechamento_usar_contabilidade && formData.fechamento_usar_proprios ? (
+            formData.sem_conexao_fiscal ? (
+              <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                Bloqueado (Sem Conexão Fiscal)
+              </span>
+            ) : formData.fechamento_usar_contabilidade && formData.fechamento_usar_proprios ? (
               <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                 Contabilidade + Próprios
               </span>
@@ -1490,6 +1522,7 @@ export default function NovoClientePage() {
             contatosProprios={formData.contatos_fechamento}
             onChangeContatosProprios={contatos => setFormData(prev => ({ ...prev, contatos_fechamento: contatos }))}
             contabilidadeSelecionada={contabilidades.find(c => c.id === formData.contabilidade_id)}
+            semConexaoFiscal={formData.sem_conexao_fiscal}
           />
         </FormAccordionCard>
 
