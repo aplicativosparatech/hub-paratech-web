@@ -121,6 +121,42 @@ export async function POST(request: Request) {
       console.warn('Aviso: Falha ao gravar log em inutilizacoes_saidas:', insertErr.message)
     }
 
+    // 5.5 Se a inutilização foi homologada (102) ou já constava inutilizada na SEFAZ (204/563),
+    // remove automaticamente da quarentena (Arquivos para Correção) eventuais rascunhos não autorizados dessa faixa
+    let removidasQuarentena = 0
+    if (resultado.isHomologada || resultado.isJaInutilizado) {
+      try {
+        const tabelaSaida = modelo === '55' ? 'nfe_saidas' : 'nfce_saidas'
+        const serieAlvo = String(parseInt(String(serie || '1'), 10) || 1)
+        const { data: candidatas } = await supabaseAdmin
+          .from(tabelaSaida)
+          .select('id, numero, serie, chave, is_autorizada, cstat, protocolo')
+          .eq('cliente_id', cliente.id)
+          .or('is_autorizada.eq.false,is_autorizada.is.null')
+
+        const idsParaRemover: string[] = []
+        for (const r of candidatas || []) {
+          const jaAutorizada = r.is_autorizada === true || r.cstat === '100' || Boolean(r.protocolo)
+          if (jaAutorizada) continue
+          let numRow = parseInt(String(r.numero || '').replace(/\D/g, ''), 10)
+          let serieRow = String(parseInt(String(r.serie || '1'), 10) || 1)
+          if (r.chave && String(r.chave).length === 44) {
+            if (!numRow || isNaN(numRow)) numRow = parseInt(String(r.chave).substring(25, 34), 10)
+            serieRow = String(parseInt(String(r.chave).substring(22, 25), 10) || 1)
+          }
+          if (serieRow === serieAlvo && numRow >= numIni && numRow <= numFin) {
+            idsParaRemover.push(r.id)
+          }
+        }
+        if (idsParaRemover.length > 0) {
+          await supabaseAdmin.from(tabelaSaida).delete().in('id', idsParaRemover)
+          removidasQuarentena = idsParaRemover.length
+        }
+      } catch (cleanErr: any) {
+        console.warn('Aviso ao limpar quarentena pós-inutilização:', cleanErr?.message)
+      }
+    }
+
     // 6. Retorna resposta detalhada
     return NextResponse.json({
       success: resultado.success,
@@ -131,6 +167,7 @@ export async function POST(request: Request) {
       isHomologada: resultado.isHomologada,
       isJaInutilizado: resultado.isJaInutilizado,
       isUtilizadaNaSefaz: resultado.isUtilizadaNaSefaz,
+      removidasQuarentena,
       xmlRetorno: resultado.xmlRetorno
     })
 

@@ -81,14 +81,14 @@ export async function GET(request: Request) {
     // Correção: aplica EXATAMENTE o mesmo critério da TabelaCorrecao (paginado sem corte em 1.000)
     const filtroOrSaidas = 'is_autorizada.eq.false,is_autorizada.is.null,tem_assinatura.eq.false,tem_assinatura.is.null,cnpj_divergente.eq.true'
 
-    const [resNfe, resNfce, resEntradas, candCorrNfe, candCorrNfce, candEntradas] = await Promise.all([
+    const [resNfe, resNfce, resEntradas, candCorrNfe, candCorrNfce, candEntradas, resInuts] = await Promise.all([
       qNfeSaidas,
       qNfceSaidas,
       qEntradas,
       fetchAllPaginated((from, to) => {
         let q = supabase
           .from('nfe_saidas')
-          .select('id, is_autorizada, tem_assinatura, cstat, protocolo, cnpj_divergente, cnpj_emitente, chave')
+          .select('id, numero, serie, is_autorizada, tem_assinatura, cstat, protocolo, cnpj_divergente, cnpj_emitente, chave')
           .eq('cliente_id', clienteId)
           .or(filtroOrSaidas)
           .order('data_emissao', { ascending: false })
@@ -99,7 +99,7 @@ export async function GET(request: Request) {
       fetchAllPaginated((from, to) => {
         let q = supabase
           .from('nfce_saidas')
-          .select('id, is_autorizada, tem_assinatura, cstat, protocolo, cnpj_divergente, cnpj_emitente, chave')
+          .select('id, numero, serie, is_autorizada, tem_assinatura, cstat, protocolo, cnpj_divergente, cnpj_emitente, chave')
           .eq('cliente_id', clienteId)
           .or(filtroOrSaidas)
           .order('data_emissao', { ascending: false })
@@ -116,14 +116,40 @@ export async function GET(request: Request) {
           .range(from, to)
         if (startDate && endDate) q = q.gte('data_emissao', startDate).lte('data_emissao', endDate)
         return q
-      })
+      }),
+      supabase
+        .from('inutilizacoes_saidas')
+        .select('modelo, serie, numero_inicial, numero_final, status_sefaz')
+        .eq('cliente_id', clienteId)
+        .in('status_sefaz', ['102', '204', '563'])
     ])
 
-    const ehPendenteSaida = (n: any) => {
+    const inutsHomologadas = resInuts.data || []
+
+    const notaJaInutilizada = (n: any, modCod: '55' | '65') => {
+      if (['102', '204', '563'].includes(String(n.cstat || '').trim())) return true
+      let numNota = parseInt(String(n.numero || '').replace(/\D/g, ''), 10)
+      let serieNota = String(parseInt(String(n.serie || '1'), 10) || 1)
+      if (n.chave && String(n.chave).length === 44) {
+        if (!numNota || isNaN(numNota)) numNota = parseInt(String(n.chave).substring(25, 34), 10)
+        serieNota = String(parseInt(String(n.chave).substring(22, 25), 10) || 1)
+      }
+      if (!numNota || isNaN(numNota)) return false
+      return inutsHomologadas.some((inut: any) => {
+        const modInut = String(inut.modelo || '').includes('55') ? '55' : '65'
+        const serieInut = String(parseInt(String(inut.serie || '1'), 10) || 1)
+        const ini = Number(inut.numero_inicial)
+        const fin = Number(inut.numero_final ?? inut.numero_inicial)
+        return modInut === modCod && serieInut === serieNota && numNota >= ini && numNota <= fin
+      })
+    }
+
+    const ehPendenteSaida = (n: any, modCod: '55' | '65') => {
       const isAut = n.is_autorizada === true || n.cstat === '100' || (Boolean(n.protocolo) && Boolean(n.tem_assinatura))
       const cleanChaveCnpj = n.chave && n.chave.length === 44 ? n.chave.substring(6, 20) : ''
       const emit = limparDocumento(n.cnpj_emitente || cleanChaveCnpj)
       const isDivergente = Boolean(cleanCurrentCnpj) && Boolean(emit) && cleanCurrentCnpj !== emit
+      if (!isAut && notaJaInutilizada(n, modCod)) return false
       return !isAut || !n.tem_assinatura || n.cnpj_divergente || isDivergente
     }
 
@@ -135,8 +161,8 @@ export async function GET(request: Request) {
       return !isAut || n.cnpj_divergente || emitentePropriaEmpresa
     }
 
-    const totalCorrNfe = candCorrNfe.filter(ehPendenteSaida).length
-    const totalCorrNfce = candCorrNfce.filter(ehPendenteSaida).length
+    const totalCorrNfe = candCorrNfe.filter(n => ehPendenteSaida(n, '55')).length
+    const totalCorrNfce = candCorrNfce.filter(n => ehPendenteSaida(n, '65')).length
     const totalCorrEntradas = candEntradas.filter(ehPendenteEntrada).length
 
     const totalNfeSaidas = resNfe.count || 0

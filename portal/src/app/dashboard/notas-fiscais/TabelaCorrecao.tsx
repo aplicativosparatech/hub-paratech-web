@@ -6,12 +6,13 @@ import { useSearchParams } from 'next/navigation'
 import { 
   RefreshCw, Trash2, AlertTriangle, Sparkles, Sliders, CheckCircle2, 
   ShieldAlert, FileText, ArrowRight, Calendar, Filter, Search, RotateCcw, Clock, X, Download,
-  Printer, ExternalLink 
+  Printer, ExternalLink, Ban 
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import Link from 'next/link'
 import Pagination from '@/components/Pagination'
 import { useNotasFiscaisFilters } from './NotasFiscaisFilterContext'
+import { JUSTIFICATIVAS_INUTILIZACAO } from '@/utils/justificativasInutilizacao'
 import { formatarDataBrasil, 
   formatarHoraBrasil, 
   extrairCompetenciaBrasil, 
@@ -79,6 +80,24 @@ export default function TabelaCorrecao() {
   }>({ open: false, tipo: 'individual' })
 
   const [corrigindoId, setCorrigindoId] = useState<string | null>(null)
+  const [inutilizandoLinha, setInutilizandoLinha] = useState(false)
+  const [modalInutilizarLinha, setModalInutilizarLinha] = useState<{
+    open: boolean
+    nota: any | null
+    modelo: '55' | '65'
+    serie: string
+    ano: string
+    numero: number
+    justificativa: string
+  }>({
+    open: false,
+    nota: null,
+    modelo: '65',
+    serie: '1',
+    ano: String(new Date().getFullYear()).slice(-2),
+    numero: 0,
+    justificativa: 'Erro de comunicacao com os servidores da SEFAZ durante a emissao'
+  })
   const [processandoLote, setProcessandoLote] = useState(false)
   const [salvandoManual, setSalvandoManual] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -146,11 +165,36 @@ export default function TabelaCorrecao() {
     }
 
     const filtroSaidasPendentes = 'is_autorizada.eq.false,is_autorizada.is.null,tem_assinatura.eq.false,tem_assinatura.is.null,cnpj_divergente.eq.true'
-    const [listaNfce, listaNfe, listaEntradas] = await Promise.all([
+    const [listaNfce, listaNfe, listaEntradas, resInuts] = await Promise.all([
       buscarTodasPaginado('nfce_saidas', filtroSaidasPendentes),
       buscarTodasPaginado('nfe_saidas', filtroSaidasPendentes),
-      buscarTodasPaginado('nfe_entradas')
+      buscarTodasPaginado('nfe_entradas'),
+      supabase
+        .from('inutilizacoes_saidas')
+        .select('modelo, serie, numero_inicial, numero_final, status_sefaz')
+        .eq('cliente_id', targetClienteId)
+        .in('status_sefaz', ['102', '204', '563'])
     ])
+
+    const inutsHomologadas = resInuts.data || []
+
+    const ehNotaJaInutilizada = (n: any, modCod: '55' | '65') => {
+      if (['102', '204', '563'].includes(String(n.cstat || '').trim())) return true
+      let numNota = parseInt(String(n.numero || '').replace(/\D/g, ''), 10)
+      let serieNota = String(parseInt(String(n.serie || '1'), 10) || 1)
+      if (n.chave && String(n.chave).length === 44) {
+        if (!numNota || isNaN(numNota)) numNota = parseInt(String(n.chave).substring(25, 34), 10)
+        serieNota = String(parseInt(String(n.chave).substring(22, 25), 10) || 1)
+      }
+      if (!numNota || isNaN(numNota)) return false
+      return inutsHomologadas.some((inut: any) => {
+        const modInut = String(inut.modelo || '').includes('55') ? '55' : '65'
+        const serieInut = String(parseInt(String(inut.serie || '1'), 10) || 1)
+        const ini = Number(inut.numero_inicial)
+        const fin = Number(inut.numero_final ?? inut.numero_inicial)
+        return modInut === modCod && serieInut === serieNota && numNota >= ini && numNota <= fin
+      })
+    }
 
     const currentCli = clientes.find(c => c.id === targetClienteId) || (userRole === 'cliente' ? clientes[0] : null)
     const cleanCurrentCnpj = limparDocumento(currentCli?.cnpj)
@@ -162,6 +206,7 @@ export default function TabelaCorrecao() {
         const cleanChaveCnpj = n.chave && n.chave.length === 44 ? n.chave.substring(6, 20) : ''
         const emit = limparDocumento(n.cnpj_emitente || cleanChaveCnpj)
         const isDivergente = Boolean(cleanCurrentCnpj) && Boolean(emit) && cleanCurrentCnpj !== emit
+        if (!isAut && ehNotaJaInutilizada(n, '65')) return false
         return !isAut || !n.tem_assinatura || n.cnpj_divergente || isDivergente
       })
       .map((n: any) => ({ ...n, _tabela: 'nfce_saidas', _tipo: 'NFC-e (Mod 65)' }))
@@ -172,6 +217,7 @@ export default function TabelaCorrecao() {
         const cleanChaveCnpj = n.chave && n.chave.length === 44 ? n.chave.substring(6, 20) : ''
         const emit = limparDocumento(n.cnpj_emitente || cleanChaveCnpj)
         const isDivergente = Boolean(cleanCurrentCnpj) && Boolean(emit) && cleanCurrentCnpj !== emit
+        if (!isAut && ehNotaJaInutilizada(n, '55')) return false
         return !isAut || !n.tem_assinatura || n.cnpj_divergente || isDivergente
       })
       .map((n: any) => ({ ...n, _tabela: 'nfe_saidas', _tipo: 'NF-e (Mod 55)' }))
@@ -493,6 +539,87 @@ export default function TabelaCorrecao() {
       toast.error(err.message || 'Erro ao sanear notas', { id: toastId })
     } finally {
       setSaneando(false)
+    }
+  }
+
+  // Ação 3.5: Inutilizar diretamente na SEFAZ uma nota que deu rejeição/217 e retirar da fila de correção
+  const handleAbrirModalInutilizarLinha = (nota: any) => {
+    const modCod: '55' | '65' = nota._tabela === 'nfe_saidas' ? '55' : '65'
+    let numNota = parseInt(String(nota.numero || '').replace(/\D/g, ''), 10)
+    let serieNota = String(parseInt(String(nota.serie || '1'), 10) || 1)
+    let anoNota = nota.data_emissao ? String(new Date(nota.data_emissao).getFullYear()).slice(-2) : String(new Date().getFullYear()).slice(-2)
+
+    if (nota.chave && String(nota.chave).length === 44) {
+      if (!numNota || isNaN(numNota)) numNota = parseInt(String(nota.chave).substring(25, 34), 10)
+      serieNota = String(parseInt(String(nota.chave).substring(22, 25), 10) || 1)
+      anoNota = String(nota.chave).substring(2, 4) || anoNota
+    }
+
+    setModalInutilizarLinha({
+      open: true,
+      nota,
+      modelo: modCod,
+      serie: serieNota,
+      ano: anoNota,
+      numero: numNota || 0,
+      justificativa: 'Erro de comunicacao com os servidores da SEFAZ durante a emissao'
+    })
+  }
+
+  const handleConfirmarInutilizarLinha = async () => {
+    const targetClienteId = selectedCliente || (clientes?.length > 0 ? clientes[0].id : null)
+    if (!targetClienteId || !modalInutilizarLinha.nota || !modalInutilizarLinha.numero) return
+
+    setInutilizandoLinha(true)
+    const toastId = toast.loading(`Transmitindo inutilização da nota Nº ${modalInutilizarLinha.numero} na SEFAZ...`)
+
+    try {
+      const res = await fetch('/api/sefaz/inutilizar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cliente_id: targetClienteId,
+          modelo: modalInutilizarLinha.modelo,
+          serie: modalInutilizarLinha.serie,
+          nNFIni: modalInutilizarLinha.numero,
+          nNFFin: modalInutilizarLinha.numero,
+          ano: modalInutilizarLinha.ano,
+          justificativa: modalInutilizarLinha.justificativa
+        })
+      })
+
+      const data = await res.json()
+      if (!res.ok && !data.cStat) {
+        throw new Error(data.error || 'Falha ao inutilizar na SEFAZ.')
+      }
+
+      if (data.isHomologada || data.isJaInutilizado) {
+        const notaIdRemover = modalInutilizarLinha.nota.id
+        setNotas(prev => prev.filter(item => item.id !== notaIdRemover))
+        setModalInutilizarLinha(prev => ({ ...prev, open: false, nota: null }))
+        toast.success(
+          `Nota Nº ${modalInutilizarLinha.numero} inutilizada na SEFAZ (${data.cStat}${data.nProt ? ` • Prot: ${data.nProt}` : ''}) e removida da correção!`,
+          { id: toastId, duration: 5000 }
+        )
+        loadNotas()
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('hub_notas_atualizadas'))
+        }
+      } else if (data.isUtilizadaNaSefaz) {
+        toast.error(
+          `Esta nota JÁ CONSTA AUTORIZADA na SEFAZ (${data.cStat}). Clique em "Consultar SEFAZ" na linha para baixar o protocolo.`,
+          { id: toastId, duration: 6000 }
+        )
+      } else {
+        toast.error(
+          `SEFAZ recusou (${data.cStat || 'ERRO'}): ${data.xMotivo || data.error || 'Verifique os dados e tente novamente.'}`,
+          { id: toastId, duration: 6000 }
+        )
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao comunicar com a SEFAZ.', { id: toastId })
+    } finally {
+      setInutilizandoLinha(false)
     }
   }
 
@@ -1004,6 +1131,19 @@ export default function TabelaCorrecao() {
                           </button>
                         )}
 
+                        {/* Botão Inutilizar direto na SEFAZ (para notas rejeitadas/inexistentes como 217) */}
+                        {(n._tabela === 'nfce_saidas' || n._tabela === 'nfe_saidas') && !n.nota_oficial_substituta && (
+                          <button
+                            type="button"
+                            onClick={() => handleAbrirModalInutilizarLinha(n)}
+                            className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl text-xs font-bold border border-rose-200 transition flex items-center gap-1 cursor-pointer"
+                            title="Inutilizar esta numeração direto na SEFAZ e remover esta pendência da fila"
+                          >
+                            <Ban size={13} />
+                            Inutilizar
+                          </button>
+                        )}
+
                         {/* Botão Correção Manual */}
                         <button
                           onClick={() => setModalManual({
@@ -1180,6 +1320,113 @@ export default function TabelaCorrecao() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CENTRALIZADO: Inutilizar Nota Diretamente na SEFAZ */}
+      {modalInutilizarLinha.open && modalInutilizarLinha.nota && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full p-6 border border-slate-100 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-rose-50 text-rose-600 rounded-xl flex items-center justify-center">
+                  <Ban size={22} />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-base">Inutilizar Numeração na SEFAZ</h3>
+                  <p className="text-xs text-slate-500">
+                    Ao homologar na SEFAZ, este arquivo sai automaticamente da fila de correção.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalInutilizarLinha(prev => ({ ...prev, open: false }))}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs text-slate-600">
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5 font-mono">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Modelo:</span>
+                  <span className="font-bold text-slate-800">
+                    {modalInutilizarLinha.modelo === '55' ? 'NF-e (Mod 55)' : 'NFC-e (Mod 65)'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Série / Ano:</span>
+                  <span className="font-bold text-slate-800">Série {modalInutilizarLinha.serie} • 20{modalInutilizarLinha.ano}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Número a Inutilizar:</span>
+                  <span className="font-bold text-rose-600">Nº {modalInutilizarLinha.numero}</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1 flex items-center justify-between">
+                  <span>Motivo / Justificativa para SEFAZ *</span>
+                  <span className="text-[11px] font-normal text-slate-400">Escolha da lista ou digite</span>
+                </label>
+
+                <select
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setModalInutilizarLinha(prev => ({ ...prev, justificativa: e.target.value }))
+                    }
+                  }}
+                  defaultValue=""
+                  className="w-full border border-slate-300 bg-slate-50 text-slate-800 rounded-xl p-2.5 text-xs mb-2 focus:ring-2 focus:ring-rose-500 outline-none font-medium"
+                >
+                  <option value="" disabled>⚡ Escolha uma justificativa aceita pela SEFAZ...</option>
+                  {JUSTIFICATIVAS_INUTILIZACAO.map((just, idx) => (
+                    <option key={idx} value={just}>
+                      {idx + 1}. {just}
+                    </option>
+                  ))}
+                </select>
+
+                <textarea
+                  rows={3}
+                  value={modalInutilizarLinha.justificativa}
+                  onChange={(e) => setModalInutilizarLinha(prev => ({ ...prev, justificativa: e.target.value }))}
+                  className="w-full border border-slate-300 rounded-xl p-2.5 text-xs focus:ring-2 focus:ring-rose-500 outline-none"
+                  placeholder="Descreva o motivo (mínimo 15 caracteres)..."
+                />
+
+                <div className="flex items-center justify-between mt-1">
+                  <span className={`text-[11px] font-medium ${
+                    modalInutilizarLinha.justificativa.trim().length >= 15 ? 'text-emerald-600' : 'text-red-500'
+                  }`}>
+                    {modalInutilizarLinha.justificativa.trim().length} / 255 caracteres (mínimo 15)
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-4 mt-5 flex gap-3 justify-end border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setModalInutilizarLinha(prev => ({ ...prev, open: false }))}
+                disabled={inutilizandoLinha}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50 transition"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmarInutilizarLinha}
+                disabled={inutilizandoLinha || modalInutilizarLinha.justificativa.trim().length < 15}
+                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-xs transition shadow-sm flex items-center gap-1.5"
+              >
+                <Ban size={14} />
+                {inutilizandoLinha ? 'Transmitindo na SEFAZ...' : 'Confirmar & Inutilizar na SEFAZ'}
+              </button>
+            </div>
           </div>
         </div>
       )}
