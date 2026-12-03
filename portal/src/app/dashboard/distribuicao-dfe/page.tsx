@@ -39,6 +39,10 @@ interface InfoSincronizacaoNsu {
   liberadoEm?: string
   minutosRestantes?: number
   segundosRestantes?: number
+  empresaCnpj?: string
+  nsuDivergenteExterno?: boolean
+  nsuEnviadoAnterior?: string
+  filaEsgotadaRecente?: boolean
 }
 
 interface DfeNotaItem {
@@ -322,9 +326,7 @@ export default function DistribuicaoDfePage() {
         semManifestacao: 0
       })
 
-      if (data.infoSincronizacao) {
-        setInfoSincronizacao(data.infoSincronizacao)
-      }
+      setInfoSincronizacao(data.infoSincronizacao || null)
 
       if (data.aviso) {
         setAvisoSefaz(data.aviso)
@@ -364,8 +366,11 @@ export default function DistribuicaoDfePage() {
     return () => clearInterval(interval)
   }, [infoSincronizacao?.liberadoEm])
 
-  // Carrega notas salvas no banco imediatamente ao trocar de cliente
+  // Carrega notas salvas no banco imediatamente ao trocar de cliente (limpando trava/estado da empresa anterior)
   useEffect(() => {
+    setInfoSincronizacao(null)
+    setAvisoSefaz(null)
+    setNotas([])
     if (selectedClienteId) {
       handleAnalisar(competencia, false)
     }
@@ -1229,11 +1234,16 @@ export default function DistribuicaoDfePage() {
                       const liberarTxt = infoSincronizacao.liberadoEm 
                         ? new Date(infoSincronizacao.liberadoEm).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
                         : ''
+                      const cnpjExib = clienteAtual?.cnpj ? formatarCnpjCpf(clienteAtual.cnpj) : (infoSincronizacao.empresaCnpj || '')
+                      const motivoExt = infoSincronizacao.nsuDivergenteExterno
+                        ? `\nMotivo detectado: Outro software (contabilidade/ERP/sistema externo) consultou o DF-e deste CNPJ até o NSU #${infoSincronizacao.ultimoNsuConsultado} enquanto o Hub tinha #${infoSincronizacao.nsuEnviadoAnterior || '0'}. O ponteiro já foi realinhado.`
+                        : ''
                       const prosseguir = window.confirm(
-                        `⚠️ ATENÇÃO: TRAVA DE INTERVALO DA SEFAZ ATIVA (cStat 656)\n\n` +
-                        `A SEFAZ exige um intervalo de segurança de 1 hora entre consultas quando todos os documentos já foram lidos.\n\n` +
-                        `Tempo restante estimado: ${minRestantes} minuto(s)${liberarTxt ? ` (liberação prevista às ${liberarTxt})` : ''}.\n\n` +
-                        `Efetuar nova consulta antes do horário pode reiniciar a trava de 1 hora!\n\n` +
+                        `⚠️ ATENÇÃO: TRAVA DE INTERVALO DA SEFAZ ATIVA PARA ESTA EMPRESA (cStat 656)\n\n` +
+                        `Empresa / CNPJ: ${clienteAtual?.razao_social || 'Selecionada'}${cnpjExib ? ` (${cnpjExib})` : ''}\n` +
+                        `A trava da SEFAZ é exclusiva deste CNPJ/Certificado e não bloqueia outras empresas do Hub.${motivoExt}\n\n` +
+                        `Tempo restante estimado: ${minRestantes} minuto(s)${liberarTxt ? ` (liberação prevista às ${liberarTxt})` : ''}.\n` +
+                        `Efetuar nova consulta antes do horário pode reiniciar a trava de 1 hora para este CNPJ!\n\n` +
                         `Deseja forçar a consulta na SEFAZ mesmo assim?`
                       )
                       if (!prosseguir) return
@@ -1343,11 +1353,16 @@ export default function DistribuicaoDfePage() {
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                        <h4 className="text-sm font-black text-amber-950 flex items-center gap-2">
-                          <span>Trava de Intervalo Temporária da SEFAZ Nacional</span>
+                        <h4 className="text-sm font-black text-amber-950 flex flex-wrap items-center gap-2">
+                          <span>Trava de Intervalo da SEFAZ para este CNPJ</span>
                           <span className="text-[11px] font-bold bg-amber-200 text-amber-900 px-2 py-0.5 rounded-md">
                             cStat 656 - Consumo Indevido
                           </span>
+                          {(clienteAtual?.cnpj || infoSincronizacao.empresaCnpj) && (
+                            <span className="text-[11px] font-mono font-bold bg-white/80 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-md">
+                              CNPJ {formatarCnpjCpf(clienteAtual?.cnpj || infoSincronizacao.empresaCnpj || '')}
+                            </span>
+                          )}
                         </h4>
                         <div className="flex items-center gap-1.5 px-3 py-1 bg-white/95 border border-amber-300 rounded-xl text-xs font-black text-amber-900 shadow-xs">
                           <Timer size={14} className="text-amber-600" />
@@ -1358,8 +1373,15 @@ export default function DistribuicaoDfePage() {
                         </div>
                       </div>
                       <p className="text-xs text-amber-900 leading-relaxed">
-                        A SEFAZ exige um intervalo de segurança de <strong>1 hora</strong> quando todas as notas já foram consultadas e não há novos lotes.
-                        Fazer novas tentativas antes desse prazo pode <strong>reiniciar a penalidade de 1 hora</strong>. O ponteiro de leitura está seguro no <strong>NSU #{infoSincronizacao.ultimoNsuConsultado}</strong>.
+                        {infoSincronizacao.nsuDivergenteExterno ? (
+                          <>
+                            <strong>Conflito de NSU com sistema externo neste CNPJ:</strong> outro software (contabilidade, ERP ou app local com este certificado) já havia consultado até o <strong>NSU #{infoSincronizacao.ultimoNsuConsultado}</strong>, enquanto o Hub estava no <strong>NSU #{infoSincronizacao.nsuEnviadoAnterior || '0'}</strong>. O ponteiro desta empresa foi realinhado para <strong>NSU #{infoSincronizacao.ultimoNsuConsultado}</strong>. Aguarde 1 hora sem consultas externas neste CNPJ (as demais empresas do Hub permanecem independentes).
+                          </>
+                        ) : (
+                          <>
+                            A SEFAZ exige intervalo de <strong>1 hora por CNPJ/Certificado</strong> quando todos os lotes já foram lidos ou quando outro sistema consultou recentemente. Novas tentativas antes do prazo podem <strong>reiniciar a penalidade de 1 hora apenas para esta empresa</strong>. Ponteiro seguro no <strong>NSU #{infoSincronizacao.ultimoNsuConsultado}</strong> (outras empresas do Hub não são bloqueadas).
+                          </>
+                        )}
                       </p>
                     </div>
                   </div>

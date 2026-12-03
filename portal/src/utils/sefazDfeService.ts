@@ -106,6 +106,10 @@ export interface InfoSincronizacaoNsu {
   liberadoEm?: string
   minutosRestantes?: number
   segundosRestantes?: number
+  empresaCnpj?: string
+  nsuDivergenteExterno?: boolean
+  nsuEnviadoAnterior?: string
+  filaEsgotadaRecente?: boolean
 }
 
 export interface ConsultaDfeResult {
@@ -220,7 +224,8 @@ export async function consultarSefazDistribuicaoDfe(params: {
         agent,
         headers: {
           'Content-Type': 'application/soap+xml; charset=utf-8; action="http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe/nfeDistDFeInteresse"',
-          'Content-Length': postData.length
+          'Content-Length': postData.length,
+          'Connection': 'close'
         },
         timeout: 20000
       },
@@ -342,16 +347,31 @@ export async function executarConsultaDfeCompleta(params: {
       if (certBlob) {
         const certBuffer = Buffer.from(await certBlob.arrayBuffer())
 
-        // Busca o maior NSU local numericamante para garantir avanço sequencial
-        const { data: rowsNsu } = await supabaseAdmin
-          .from('dfe_notas_destinadas')
-          .select('nsu')
-          .eq('cliente_id', cliente.id)
-          .not('nsu', 'is', null)
+        // Busca o maior NSU local (lendo __NSU_SYNC_STATE__ + maiores NSUs salvos sem truncar em 1000 linhas)
+        const [{ data: syncStateAtual }, { data: rowsNsu }] = await Promise.all([
+          supabaseAdmin
+            .from('dfe_notas_destinadas')
+            .select('nsu')
+            .eq('cliente_id', cliente.id)
+            .eq('chave', '__NSU_SYNC_STATE__')
+            .maybeSingle(),
+          supabaseAdmin
+            .from('dfe_notas_destinadas')
+            .select('nsu')
+            .eq('cliente_id', cliente.id)
+            .not('nsu', 'is', null)
+            .order('nsu', { ascending: false })
+            .limit(200)
+        ])
 
-        const numsNsu = (rowsNsu || []).map(r => parseInt(r.nsu, 10)).filter(n => !isNaN(n))
+        const numsNsu = [
+          ...(syncStateAtual?.nsu ? [parseInt(String(syncStateAtual.nsu), 10)] : []),
+          ...(rowsNsu || []).map(r => parseInt(String(r.nsu), 10))
+        ].filter(n => !isNaN(n))
         const maiorNsuLocal = numsNsu.length > 0 ? Math.max(...numsNsu) : 0
-        let ultNSUParaConsultar = String(maiorNsuLocal)
+        const nsuInicialEnviado = String(maiorNsuLocal)
+        let ultNSUParaConsultar = nsuInicialEnviado
+        let nsuDivergenteExterno = false
 
         let iteracoes = 0
         const MAX_ITERACOES = 6 // Até 6 lotes consecutivos por clique (até 300 documentos da SEFAZ)
@@ -466,16 +486,23 @@ export async function executarConsultaDfeCompleta(params: {
 
           if (sefazRes.cStat === '656') {
             continuarBuscando = false
-            avisoSefaz = `A SEFAZ Nacional aplicou a trava de segurança temporária (Consumo Indevido - limite de consultas por hora atingido). O ponteiro foi sincronizado no NSU ${ultNSUParaConsultar}. Aguarde o intervalo de 1 hora antes de consultar novamente.`
+            const numRetorno = parseInt(ultNSUParaConsultar || '0', 10)
+            const numEnviado = parseInt(nsuInicialEnviado || '0', 10)
+            if (iteracoes === 1 && numRetorno > numEnviado) {
+              nsuDivergenteExterno = true
+              avisoSefaz = `SEFAZ retornou cStat 656 exclusivamente para o CNPJ ${cliente.cnpj}: outro sistema (contabilidade, ERP ou app externo) já havia avançado o ponteiro desta empresa para o NSU #${ultNSUParaConsultar} enquanto o Hub possuía #${nsuInicialEnviado}. O Hub realinhou o ponteiro para #${ultNSUParaConsultar}; aguarde 1 hora sem consultas externas neste CNPJ (as demais empresas não são afetadas).`
+            } else {
+              avisoSefaz = `A SEFAZ Nacional aplicou a trava de segurança temporária de 1 hora exclusivamente para o CNPJ ${cliente.cnpj} (cStat 656 - Consumo Indevido). Ponteiro sincronizado no NSU #${ultNSUParaConsultar}. Demais empresas não são afetadas.`
+            }
           } else if (sefazRes.cStat === '137') {
             continuarBuscando = false
-            avisoSefaz = `SEFAZ Nacional confirmou: Fila de notas 100% atualizada (Nenhum documento pendente até o NSU ${sefazRes.ultNSU}).`
+            avisoSefaz = `SEFAZ Nacional confirmou para o CNPJ ${cliente.cnpj}: Fila de notas 100% atualizada (Nenhum documento pendente até o NSU ${sefazRes.ultNSU}).`
           } else if (totalDocsSincronizados > 0) {
             avisoSefaz = `Sincronizados ${totalDocsSincronizados} novos documentos da SEFAZ com sucesso (Ponteiro NSU ${ultNSUParaConsultar}).`
           }
         }
 
-        // Persiste o estado consolidado da sincronização (metadados para o portal e controle da trava de 1h)
+        // Persiste o estado consolidado da sincronização (metadados por CNPJ/empresa e controle da trava de 1h)
         let bloqueadoAte: string | null = null
         if (cStatRetorno === '656' || cStatRetorno === '137') {
           bloqueadoAte = new Date(Date.now() + 60 * 60 * 1000).toISOString()
@@ -488,7 +515,10 @@ export async function executarConsultaDfeCompleta(params: {
           motivoSefaz: xMotivoRetorno,
           totalBaixadosUltimaConsulta: totalDocsSincronizados,
           dataUltimaConsulta: new Date().toISOString(),
-          bloqueadoAte
+          bloqueadoAte,
+          empresaCnpj: cliente.cnpj,
+          nsuDivergenteExterno,
+          nsuEnviadoAnterior: nsuDivergenteExterno ? nsuInicialEnviado : undefined
         }
 
         await supabaseAdmin.from('dfe_notas_destinadas').upsert({
@@ -640,6 +670,7 @@ export async function executarConsultaDfeCompleta(params: {
       const segundosRestantes = Math.max(0, Math.ceil((bloqueadoMs - agora) / 1000))
       const minutosRestantes = Math.ceil(segundosRestantes / 60)
       const emConsumoIndevido = meta.statusSefaz === '656' && segundosRestantes > 0
+      const filaEsgotadaRecente = meta.statusSefaz === '137' && segundosRestantes > 0
 
       infoSincronizacao = {
         ultimoNsuConsultado: meta.ultimoNsuConsultado || syncRow.nsu || '0',
@@ -650,8 +681,12 @@ export async function executarConsultaDfeCompleta(params: {
         dataUltimaConsulta: meta.dataUltimaConsulta || syncRow.updated_at || '',
         emConsumoIndevido,
         liberadoEm: meta.bloqueadoAte || undefined,
-        minutosRestantes: segundosRestantes > 0 ? minutosRestantes : 0,
-        segundosRestantes
+        minutosRestantes: segundosRestantes > 0 ? segundosRestantes / 60 >= 1 ? Math.ceil(segundosRestantes / 60) : 1 : 0,
+        segundosRestantes,
+        empresaCnpj: meta.empresaCnpj || cliente.cnpj,
+        nsuDivergenteExterno: Boolean(meta.nsuDivergenteExterno),
+        nsuEnviadoAnterior: meta.nsuEnviadoAnterior,
+        filaEsgotadaRecente
       }
     } catch { }
   }
@@ -950,7 +985,8 @@ export async function consultarSefazPorChave(params: {
         agent,
         headers: {
           'Content-Type': 'application/soap+xml; charset=utf-8; action="http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe/nfeDistDFeInteresse"',
-          'Content-Length': postData.length
+          'Content-Length': postData.length,
+          'Connection': 'close'
         },
         timeout: 20000
       },
@@ -1133,7 +1169,8 @@ export async function manifestarDestinatarioSefaz(params: {
         agent,
         headers: {
           'Content-Type': 'application/soap+xml; charset=utf-8; action="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEvento"',
-          'Content-Length': postData.length
+          'Content-Length': postData.length,
+          'Connection': 'close'
         },
         timeout: 20000
       },
