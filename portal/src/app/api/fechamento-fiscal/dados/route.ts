@@ -163,12 +163,12 @@ export async function GET(request: Request) {
     const { startDate: inicioMes, endDate: fimMes } = obterIntervaloMesBrasil(mesAno)
 
     // MODO LEVE: Apenas contagens para diagnóstico imediato e sugestão inteligente de relatórios
+    // Utiliza exclusivamente as entradas gravadas em nfe_entradas (Hub local ou trazidas manualmente via DF-e)
     if (somenteTotais) {
-      const [countNfce, countNfeSaidas, countNfeEntradas, countDfeNotas, notasNfceNums, notasNfeNums, resInuts] = await Promise.all([
+      const [countNfce, countNfeSaidas, countNfeEntradas, notasNfceNums, notasNfeNums, resInuts] = await Promise.all([
         supabase.from('nfce_saidas').select('id', { count: 'exact', head: true }).eq('cliente_id', clienteId).gte('data_emissao', inicioMes).lte('data_emissao', fimMes),
         supabase.from('nfe_saidas').select('id', { count: 'exact', head: true }).eq('cliente_id', clienteId).gte('data_emissao', inicioMes).lte('data_emissao', fimMes),
         supabase.from('nfe_entradas').select('id', { count: 'exact', head: true }).eq('cliente_id', clienteId).gte('data_emissao', inicioMes).lte('data_emissao', fimMes),
-        supabase.from('dfe_notas_destinadas').select('id', { count: 'exact', head: true }).eq('cliente_id', clienteId).or(`competencia.eq.${mesAno},and(data_emissao.gte.${inicioMes},data_emissao.lte.${fimMes})`),
         supabase.from('nfce_saidas').select('numero, chave, serie').eq('cliente_id', clienteId).gte('data_emissao', inicioMes).lte('data_emissao', fimMes),
         supabase.from('nfe_saidas').select('numero, chave, serie').eq('cliente_id', clienteId).gte('data_emissao', inicioMes).lte('data_emissao', fimMes),
         supabase.from('inutilizacoes_saidas').select('id, modelo, serie, numero_inicial, numero_final, status_sefaz, data_hora, created_at').eq('cliente_id', clienteId).in('status_sefaz', ['102', '204', '563'])
@@ -176,7 +176,7 @@ export async function GET(request: Request) {
 
       const totalNfce = countNfce.count || 0
       const totalNfeSaidas = countNfeSaidas.count || 0
-      const totalNfeEntradas = (countNfeEntradas.count || 0) + (countDfeNotas.count || 0)
+      const totalNfeEntradas = countNfeEntradas.count || 0
       const totalNfseEntradas = 0
       const totalNfseSaidas = 0
 
@@ -352,9 +352,9 @@ export async function GET(request: Request) {
       if (d.chave) dfeMap.set(d.chave, d)
     })
 
-    const nfeEntradasKeys = new Set<string>()
+    // Usa exclusivamente as entradas efetivamente gravadas em nfe_entradas (Hub local, manual via DF-e ou sync sob demanda),
+    // usando dfeMap apenas para enriquecer os metadados dessas notas já registradas.
     const nfeEntradasList = (resNfeEntradas?.data || []).map((n: any) => {
-      if (n.chave) nfeEntradasKeys.add(n.chave)
       const dfe = n.chave ? dfeMap.get(n.chave) : null
 
       const contatoNome = dfe?.emitente_nome || n.fornecedor || n.emitente || (n.cnpj_emitente ? `CNPJ ${n.cnpj_emitente}` : 'Fornecedor')
@@ -373,28 +373,6 @@ export async function GET(request: Request) {
         modalidade: 'nfe_entradas' as const,
         storage_path: n.storage_path || dfe?.storage_path,
         conteudo_xml: dfe?.xml_completo
-      }
-    })
-
-    // Adiciona notas de dfe_notas_destinadas (Distribuição de DF-e) que ainda não foram sincronizadas na tabela nfe_entradas
-    ;(resDfeNotas?.data || []).forEach((dfe: any) => {
-      if (dfe.chave && !nfeEntradasKeys.has(dfe.chave)) {
-        nfeEntradasKeys.add(dfe.chave)
-        nfeEntradasList.push({
-          id: dfe.id,
-          numero: dfe.numero || 'S/N',
-          serie: dfe.serie || '1',
-          data_emissao: dfe.data_emissao,
-          data_entrada: dfe.data_emissao,
-          contato_nome: dfe.emitente_nome || (dfe.emitente_cnpj ? `CNPJ ${dfe.emitente_cnpj}` : 'Fornecedor'),
-          cidade: '—',
-          uf: '—',
-          valor: Number(dfe.valor || 0),
-          chave: dfe.chave,
-          modalidade: 'nfe_entradas' as const,
-          storage_path: dfe.storage_path,
-          conteudo_xml: dfe.xml_completo
-        })
       }
     })
 

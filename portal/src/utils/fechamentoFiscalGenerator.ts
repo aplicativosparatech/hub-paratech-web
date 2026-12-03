@@ -128,6 +128,9 @@ export interface FechamentoPreferencias {
   // Preferências de disparo imediato ao gerar o fechamento
   dispararWhatsappAoGerar?: boolean
   dispararEmailAoGerar?: boolean
+
+  // Quando marcado, busca todas as NF-es destinadas na SEFAZ (DF-e), registra Ciência e salva no Hub antes do fechamento
+  trazerEntradasSefazParaHub?: boolean
 }
 
 export const PREFERENCIAS_FECHAMENTO_PADRAO: FechamentoPreferencias = {
@@ -157,7 +160,8 @@ export const PREFERENCIAS_FECHAMENTO_PADRAO: FechamentoPreferencias = {
   envioWhatsapp: '',
   envioEmail: '',
   dispararWhatsappAoGerar: false,
-  dispararEmailAoGerar: false
+  dispararEmailAoGerar: false,
+  trazerEntradasSefazParaHub: false
 }
 
 export const RODAPE_PARATECH_CSV =

@@ -287,7 +287,8 @@ export default function FechamentoFiscalModal({
               ordenacao: prefs.ordenacao,
               formatos: prefs.formatos,
               monofasicosEscopo: prefs.monofasicosEscopo,
-              monofasicosTipo: prefs.monofasicosTipo
+              monofasicosTipo: prefs.monofasicosTipo,
+              trazerEntradasSefazParaHub: Boolean(prefs.trazerEntradasSefazParaHub)
             }
           })
         })
@@ -557,6 +558,26 @@ export default function FechamentoFiscalModal({
     }, 1000)
 
     try {
+      // 0. Se o toggle "Trazer notas de entrada da SEFAZ para o Hub" estiver ativo, baixa da SEFAZ, dá ciência e grava em nfe_entradas
+      if (prefs.trazerEntradasSefazParaHub) {
+        setProgressoPct(8)
+        setEtapaTexto('1/4: Consultando SEFAZ DF-e, dando Ciência e salvando entradas no Hub...')
+        const resSync = await fetch('/api/fechamento-fiscal/sincronizar-entradas-sefaz', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            cliente_id: clienteId,
+            competencia: mesCompetencia
+          })
+        })
+        if (!resSync.ok) {
+          const syncErr = await resSync.json().catch(() => ({}))
+          console.warn('Aviso na sincronização automática DF-e durante fechamento:', syncErr?.error || resSync.statusText)
+        }
+        setProgressoPct(12)
+        setEtapaTexto('1/4: Consolidando documentos fiscais atualizados no Hub...')
+      }
+
       // 1. Busca os dados fiscais via API
       const res = await fetch(`/api/fechamento-fiscal/dados?cliente_id=${clienteId}&mes=${mesCompetencia}`)
       if (!res.ok) {
@@ -564,7 +585,10 @@ export default function FechamentoFiscalModal({
         throw new Error(errJson.error || 'Falha ao consultar documentos fiscais da competência.')
       }
 
-      const { empresa, documentos, quebras_sequencia, inutilizadas } = await res.json()
+      const { empresa, documentos, quebras_sequencia, inutilizadas, totais } = await res.json()
+      if (totais) {
+        setDiagnostico(totais)
+      }
 
       setProgressoPct(15)
       setEtapaTexto('2/4: Baixando XMLs das modalidades existentes...')
@@ -681,8 +705,8 @@ export default function FechamentoFiscalModal({
 
       const relatoriosGerados: ArquivoGerado[] = []
 
-      // 1. Relatório Compras NF-e (Gera sempre que selecionado pelo usuário)
-      if (prefs.relNfeEntrada) {
+      // 1. Relatório Compras NF-e (Gera sempre que selecionado ou quando o toggle DF-e SEFAZ estiver ativo)
+      if (prefs.relNfeEntrada || prefs.trazerEntradasSefazParaHub) {
         const rels = gerarRelatorioNfeCompras(
           documentos.nfe_entradas || [],
           empresa,
@@ -1355,6 +1379,64 @@ export default function FechamentoFiscalModal({
                     </span>
                   </div>
                 </label>
+              </div>
+
+              {/* Toggle: Trazer notas de entrada da SEFAZ para o Hub */}
+              <div
+                className={`p-3 rounded-xl border transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  prefs.trazerEntradasSefazParaHub
+                    ? 'bg-emerald-50/70 border-emerald-300'
+                    : 'bg-slate-50/90 border-slate-200'
+                }`}
+              >
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-slate-800 text-xs">
+                      Trazer notas de entrada da SEFAZ para o Hub
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                        prefs.trazerEntradasSefazParaHub
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {prefs.trazerEntradasSefazParaHub
+                        ? 'Ativo • SEFAZ DF-e + Ciência automática'
+                        : 'Desativado • Apenas Hub / DF-e manual'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-snug mt-1">
+                    {prefs.trazerEntradasSefazParaHub
+                      ? 'Ao fechar o mês, baixa todas as NF-es destinadas na SEFAZ, dá Ciência da Emissão automaticamente, salva no Hub e inclui no relatório de Entradas.'
+                      : 'Não baixa automaticamente da SEFAZ. Usa somente as notas recebidas pelo Hub local ou trazidas manualmente na aba Distribuição de DF-e.'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(prefs.trazerEntradasSefazParaHub)}
+                  onClick={() =>
+                    setPrefs(p => {
+                      const next = !p.trazerEntradasSefazParaHub
+                      return {
+                        ...p,
+                        trazerEntradasSefazParaHub: next,
+                        relNfeEntrada: next ? true : p.relNfeEntrada
+                      }
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-1 ${
+                    prefs.trazerEntradasSefazParaHub ? 'bg-emerald-600' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                      prefs.trazerEntradasSefazParaHub ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
               </div>
 
               {/* Bloco 2: RESUMO DE VENDAS & SAÍDAS EMITIDAS (UNIFICADO / CONSOLIDADO / SEPARADO) */}

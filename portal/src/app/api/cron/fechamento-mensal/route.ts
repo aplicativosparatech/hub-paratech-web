@@ -5,6 +5,7 @@ import { sendEmail } from '@/utils/email'
 import { obterIntervaloMesBrasil } from '@/utils/dateBrasil'
 import { resolverDestinatariosFechamento } from '@/utils/fechamentoContatos'
 import { gerarZipFechamentoServer, salvarZipFechamentoStorage } from '@/utils/fechamentoZipServer'
+import { sincronizarTodasEntradasSefazCompetencia } from '@/utils/sefazDfeSyncHub'
 
 function formatCurrency(val: number) {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -116,6 +117,19 @@ export async function GET(request: Request) {
       }
 
       const nomeEmpresa = cliente.nome_fantasia || cliente.razao_social
+
+      // Quando o toggle "Trazer notas de entrada da SEFAZ para o Hub" estiver ativo, sincroniza DF-e + Ciência antes de apurar entradas
+      const trazerEntradasSefaz = Boolean(agendamento?.credenciais?.relatorios?.trazerEntradasSefazParaHub)
+      if (trazerEntradasSefaz) {
+        try {
+          await sincronizarTodasEntradasSefazCompetencia({
+            clienteId: cliente.id,
+            competencia: competenciaStr
+          })
+        } catch (errSync: any) {
+          console.warn(`[Cron Fechamento] Aviso ao sincronizar entradas SEFAZ de ${nomeEmpresa}:`, errSync?.message)
+        }
+      }
 
       // Busca métricas das notas fiscais da competência somente quando há envio para este cliente hoje
       const [resNfce, resNfeSaidas, resNfeEntradas] = await Promise.all([
