@@ -329,7 +329,7 @@ export async function POST(request: Request) {
           ${zipSignedUrl ? `
           <div style="margin-top: 20px; text-align: center;">
             <a href="${zipSignedUrl}" style="display: inline-block; background: #4338ca; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 22px; border-radius: 10px;">
-              📥 Baixar Pacote ZIP Completo (${zipFilename || 'Fechamento.zip'})
+              📥 Clique aqui para baixar o Pacote ZIP (${zipFilename || 'Fechamento.zip'})
             </a>
           </div>` : ''}
         </div>

@@ -259,7 +259,7 @@ export async function GET(request: Request) {
             ``,
             `✅ *Automação Ativa:* Pacote fiscal consolidado automaticamente pelo HubFiscal todo dia ${w.dia_envio} às 09:00.`,
             zipPkg ? `\n📎 *O arquivo ZIP completo segue logo abaixo na próxima mensagem!*` : null,
-            zipSignedUrl ? `🔗 *Link direto para download (7 dias):*\n${zipSignedUrl}` : null,
+            zipSignedUrl ? `🔗 *Clique para baixar o ZIP (7 dias):*\n${zipSignedUrl}` : null,
             ``,
             `━━━━━━━━━━━━━━━━━━━━━━━━`,
             `_HubFiscal é um produto Paratech Soluções 🤝 Tecnologia e parceria para manter sua empresa sempre protegida._`
@@ -377,7 +377,7 @@ export async function GET(request: Request) {
               ${zipSignedUrl ? `
               <div style="margin: 18px 0; text-align: center;">
                 <a href="${zipSignedUrl}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 11px 20px; border-radius: 8px;">
-                  📥 Baixar Pacote ZIP (${zipPkg?.filename || 'Fechamento.zip'})
+                  📥 Clique aqui para baixar o Pacote ZIP (${zipPkg?.filename || 'Fechamento.zip'})
                 </a>
               </div>` : ''}
               <p style="font-size: 13px; color: #475569;">${emailAttachments ? 'O arquivo ZIP completo também segue em anexo neste e-mail.' : 'Acesse o portal Hub Paratech para baixar o pacote ZIP completo com XMLs e relatórios.'}</p>

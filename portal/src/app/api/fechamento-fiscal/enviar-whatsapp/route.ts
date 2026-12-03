@@ -316,7 +316,7 @@ export async function POST(request: Request) {
         ``,
         `✅ *Status:* Todos os documentos foram auditados, organizados por modalidade sem pastas vazias e empacotados em conformidade contábil.`,
         zipBuffer ? `\n📎 *Arquivo ZIP completo enviado logo em seguida na próxima mensagem!*` : null,
-        zipSignedUrl ? `🔗 *Link direto para download (7 dias):*\n${zipSignedUrl}` : null,
+        zipSignedUrl ? `🔗 *Clique para baixar o ZIP (7 dias):*\n${zipSignedUrl}` : null,
         ``,
         `━━━━━━━━━━━━━━━━━━━━━━━━`,
         `_HubFiscal é um produto Paratech Soluções 🤝 Tecnologia e parceria para manter sua empresa sempre protegida._`

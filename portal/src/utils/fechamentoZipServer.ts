@@ -1,3 +1,4 @@
+import crypto from 'crypto'
 import JSZip from 'jszip'
 import { createAdminClient } from '@/utils/supabase/admin'
 import { obterIntervaloMesBrasil } from '@/utils/dateBrasil'
@@ -169,7 +170,8 @@ export async function gerarZipFechamentoServer(params: {
 }
 
 /**
- * Persiste o arquivo ZIP no bucket privado `xmls/fechamentos/...` e retorna URL assinada válida por 7 dias.
+ * Persiste o arquivo ZIP no bucket privado `xmls/fechamentos/...` e retorna um link curto oficial
+ * (`https://hub.paratechsolucoes.com.br/z/<codigo>`) válido por 7 dias (com fallback para URL assinada).
  */
 export async function salvarZipFechamentoStorage(params: {
   clienteId: string
@@ -198,13 +200,38 @@ export async function salvarZipFechamentoStorage(params: {
       return null
     }
 
+    const codigoCurto = crypto.randomBytes(6).toString('base64url').slice(0, 8)
+    const expiraEm = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+    const basePortalUrl = (
+      process.env.NEXT_PUBLIC_PORTAL_URL ||
+      'https://hub.paratechsolucoes.com.br'
+    ).replace(/\/+$/, '')
+
+    const { error: linkErr } = await supabase.from('integracoes').insert({
+      tipo: 'zip_link_curto',
+      provedor: codigoCurto,
+      is_ativo: true,
+      credenciais: {
+        storage_path: storagePath,
+        filename: params.filename,
+        cliente_id: params.clienteId,
+        competencia: params.competencia,
+        expires_at: expiraEm,
+      },
+      updated_at: new Date().toISOString(),
+    })
+
+    if (!linkErr) {
+      return `${basePortalUrl}/z/${codigoCurto}`
+    }
+
     const { data: signedData } = await supabase.storage
       .from('xmls')
-      .createSignedUrl(storagePath, 60 * 60 * 24 * 7)
+      .createSignedUrl(storagePath, 60 * 60 * 24 * 7, { download: params.filename })
 
     return signedData?.signedUrl || null
   } catch (err: any) {
-    console.warn('Exceção ao gerar link assinado do ZIP:', err?.message)
+    console.warn('Exceção ao gerar link do ZIP:', err?.message)
     return null
   }
 }
